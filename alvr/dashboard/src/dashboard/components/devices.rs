@@ -5,7 +5,10 @@ use alvr_packets::ClientConnectionsAction;
 use alvr_session::{ClientConnectionConfig, SessionConfig};
 use alvr_sockets::WIRED_CLIENT_HOSTNAME;
 use eframe::{
-    egui::{self, Frame, Grid, Layout, ProgressBar, RichText, TextEdit, Ui, Window},
+    egui::{
+        self, Button, CornerRadius, Frame, Grid, Layout, Margin, ProgressBar, RichText, TextEdit,
+        Ui, Window,
+    },
     emath::{Align, Align2},
     epaint::Color32,
 };
@@ -49,39 +52,16 @@ impl DevicesTab {
         self.adb_download_progress = Some(progress);
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, connected_to_server: bool) -> Vec<ServerRequest> {
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        connected_to_server: bool,
+        driver_registration_needed: bool,
+    ) -> Vec<ServerRequest> {
         let mut requests = vec![];
 
         if self.new_devices.is_none() {
             requests.push(ServerRequest::GetSession);
-        }
-
-        if !connected_to_server {
-            Frame::group(ui.style())
-                .inner_margin(theme::FRAME_PADDING)
-                .fill(log_colors::WARNING_LIGHT)
-                .show(ui, |ui| {
-                    Grid::new(0).num_columns(2).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(theme::FRAME_TEXT_SPACING);
-                            ui.heading(
-                                RichText::new(
-                                    "AeroVibe VR requires running SteamVR! \
-                                    Devices will not be discovered or connected.",
-                                )
-                                .color(Color32::BLACK)
-                                .size(16.0),
-                            );
-                        });
-
-                        #[cfg(not(target_arch = "wasm32"))]
-                        ui.with_layout(Layout::right_to_left(eframe::emath::Align::Center), |ui| {
-                            if ui.button("Launch SteamVR").clicked() {
-                                crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
-                            }
-                        });
-                    })
-                });
         }
 
         ui.vertical_centered_justified(|ui| {
@@ -121,6 +101,35 @@ impl DevicesTab {
                 requests.push(request);
             }
         });
+
+        // Blocking conditions are compact, centered cards below the device list instead of a banner
+        // above it: the banner pushed the actual content down and shouted on every launch without
+        // SteamVR. Each card disappears on its own as soon as the condition is resolved.
+        if driver_registration_needed {
+            ui.add_space(theme::FRAME_PADDING * 2.0);
+
+            if action_card(
+                ui,
+                "SteamVR driver is not installed",
+                "Without the driver, your headset will not show up in SteamVR.",
+                "Register driver",
+            ) {
+                requests.push(ServerRequest::RegisterAlvrDriver);
+            }
+        }
+
+        if !connected_to_server {
+            ui.add_space(theme::FRAME_PADDING * 2.0);
+
+            if action_card(
+                ui,
+                "SteamVR is not running",
+                "Devices will show up as soon as SteamVR is started.",
+                "Launch SteamVR",
+            ) {
+                launch_steamvr();
+            }
+        }
 
         if let Some(mut state) = self.edit_popup_state.take() {
             Window::new("Edit connection")
@@ -185,6 +194,51 @@ impl DevicesTab {
         requests
     }
 }
+
+// A single centered call-to-action card. Returns true when the button was clicked.
+// Dark label on the accent fill, the same contrast pairing the theme uses for active widgets.
+fn action_card(ui: &mut Ui, title: &str, description: &str, button_label: &str) -> bool {
+    let mut clicked = false;
+
+    ui.vertical_centered(|ui| {
+        Frame::new()
+            .fill(theme::SECTION_BG)
+            .corner_radius(CornerRadius::same(theme::CORNER_RADIUS))
+            .inner_margin(Margin::same(20))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(title).size(18.0).strong());
+                    ui.add_space(theme::FRAME_TEXT_SPACING);
+                    ui.label(RichText::new(description).size(13.0).color(Color32::GRAY));
+                    ui.add_space(theme::FRAME_PADDING + theme::FRAME_TEXT_SPACING);
+
+                    let button = Button::new(
+                        RichText::new(button_label)
+                            .size(17.0)
+                            .strong()
+                            .color(theme::DARKER_BG),
+                    )
+                    .fill(theme::ACCENT)
+                    .min_size(egui::vec2(220.0, 46.0))
+                    .corner_radius(CornerRadius::same(theme::CORNER_RADIUS));
+
+                    clicked = ui.add(button).clicked();
+                });
+            });
+    });
+
+    clicked
+}
+
+// The launcher only exists in native builds; the web dashboard draws the card without a working
+// button rather than growing a cfg in the layout code.
+#[cfg(not(target_arch = "wasm32"))]
+fn launch_steamvr() {
+    crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn launch_steamvr() {}
 
 fn wired_client_section(
     ui: &mut Ui,

@@ -27,8 +27,13 @@ const ADVANCED_MODE_HINT: &str = "Full list of settings. Change with caution.";
 // Two levels of detail for the same settings. "Basic" deliberately keeps the dangerous and
 // hardware dependent parameters out of reach; they are still applied, but by the quality preset
 // instead of the user. "Advanced" is the full, unmodified schema tree.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewMode {
+//
+// The mode is owned by the dashboard, not by this tab: it also decides which tabs the sidebar
+// lists (Logs, Debug and Installation are development tools and stay hidden in Basic mode). The
+// derived ordering is meaningful: a tab declares the lowest mode it is visible in, so
+// `Basic < Advanced` is what the sidebar filter compares.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ViewMode {
     Basic,
     Advanced,
 }
@@ -39,7 +44,6 @@ struct TopLevelEntry {
 }
 
 pub struct SettingsTab {
-    view_mode: ViewMode,
     selected_top_tab_id: String,
     quality_preset: PresetControl,
     bitrate_slider: PresetControl,
@@ -105,10 +109,6 @@ impl SettingsTab {
             .collect();
 
         Self {
-            // A fresh dashboard always starts in the safe mode. The switch on top of the tab lets
-            // the user opt into the full tree; the choice is intentionally not persisted, so
-            // every launch starts safe again.
-            view_mode: ViewMode::Basic,
             selected_top_tab_id: "presets".into(),
             quality_preset: PresetControl::new(builtin_schema::quality_preset_schema()),
             bitrate_slider: PresetControl::new(builtin_schema::bitrate_slider_schema()),
@@ -162,7 +162,7 @@ impl SettingsTab {
         self.session_settings_json = Some(settings_json);
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) -> Vec<ServerRequest> {
+    pub fn ui(&mut self, ui: &mut Ui, view_mode: &mut ViewMode) -> Vec<ServerRequest> {
         let mut requests = vec![];
 
         let now = Instant::now();
@@ -176,9 +176,9 @@ impl SettingsTab {
 
         let mut path_value_pairs = vec![];
 
-        self.view_mode_switch(ui);
+        Self::view_mode_switch(ui, view_mode);
 
-        if self.view_mode == ViewMode::Basic {
+        if *view_mode == ViewMode::Basic {
             self.basic_settings_ui(ui, &mut path_value_pairs);
         } else {
             self.advanced_settings_ui(ui, &mut path_value_pairs);
@@ -192,26 +192,27 @@ impl SettingsTab {
     }
 
     // The mode switch sits above everything else in the tab, so the active mode is always visible
-    // and switching is a single click, without hunting through menus.
-    fn view_mode_switch(&mut self, ui: &mut Ui) {
+    // and switching is a single click, without hunting through menus. The mode belongs to the
+    // dashboard (it also filters the sidebar), hence the `&mut` parameter instead of a field.
+    fn view_mode_switch(ui: &mut Ui, view_mode: &mut ViewMode) {
         Frame::group(ui.style())
             .fill(theme::DARKER_BG)
             .inner_margin(theme::FRAME_PADDING)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(
-                        &mut self.view_mode,
+                        view_mode,
                         ViewMode::Basic,
                         RichText::new("Basic").raised().size(15.0),
                     );
                     ui.selectable_value(
-                        &mut self.view_mode,
+                        view_mode,
                         ViewMode::Advanced,
                         RichText::new("Advanced").raised().size(15.0),
                     );
                     ui.add_space(theme::FRAME_TEXT_SPACING);
                     ui.label(
-                        RichText::new(match self.view_mode {
+                        RichText::new(match view_mode {
                             ViewMode::Basic => BASIC_MODE_HINT,
                             ViewMode::Advanced => ADVANCED_MODE_HINT,
                         })

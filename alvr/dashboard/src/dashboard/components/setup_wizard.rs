@@ -151,7 +151,7 @@ This requires administrator rights!",
             Page::Finished => page_content(
                 ui,
                 "Finished",
-                r#"You can always restart this setup wizard from the "Installation" tab on the left."#,
+                r#"You can always restart this setup wizard from the "Installation" tab, after switching the settings to Advanced mode (the tab is hidden otherwise)."#,
                 |_| (),
             ),
         };

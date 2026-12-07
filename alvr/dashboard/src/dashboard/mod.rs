@@ -1,7 +1,7 @@
 mod components;
 
 use self::components::{
-    DevicesTab, LogsTab, NotificationBar, SettingsTab, SetupWizard, SetupWizardRequest,
+    DevicesTab, LogsTab, NotificationBar, SettingsTab, SetupWizard, SetupWizardRequest, ViewMode,
 };
 use crate::{
     DataSources,
@@ -61,8 +61,13 @@ pub struct Dashboard {
     just_opened: bool,
     server_restarting: Arc<Mutex<bool>>,
     server_restarting_condvar: Arc<Condvar>,
+    // Owned here rather than inside the settings tab: Basic mode also trims the sidebar, so the
+    // dashboard itself needs to know the mode to decide which tabs to list.
+    view_mode: ViewMode,
     selected_tab: Tab,
-    tab_labels: BTreeMap<Tab, &'static str>,
+    // Tab -> (sidebar label, lowest view mode the tab is listed in). Logs, Debug and Installation
+    // require Advanced because they are development tools, not part of the streaming workflow.
+    tab_labels: BTreeMap<Tab, (&'static str, ViewMode)>,
     connections_tab: DevicesTab,
     statistics_tab: StatisticsTab,
     settings_tab: SettingsTab,
@@ -87,16 +92,19 @@ impl Dashboard {
             just_opened: true,
             server_restarting: Arc::new(Mutex::new(false)),
             server_restarting_condvar: Arc::new(Condvar::new()),
+            // A fresh dashboard always starts in the safe mode; Advanced is opt-in and the choice
+            // is intentionally not persisted, so every launch starts safe again.
+            view_mode: ViewMode::Basic,
             selected_tab: Tab::Devices,
             tab_labels: [
-                (Tab::Devices, "🔌  Devices"),
-                (Tab::Statistics, "📈  Statistics"),
-                (Tab::Settings, "🔧  Settings"),
+                (Tab::Devices, ("🔌  Devices", ViewMode::Basic)),
+                (Tab::Statistics, ("📈  Statistics", ViewMode::Basic)),
+                (Tab::Settings, ("🔧  Settings", ViewMode::Basic)),
                 #[cfg(not(target_arch = "wasm32"))]
-                (Tab::Installation, "💾  Installation"),
-                (Tab::Logs, "📝  Logs"),
-                (Tab::Debug, "🐞  Debug"),
-                (Tab::About, "ℹ  About"),
+                (Tab::Installation, ("💾  Installation", ViewMode::Advanced)),
+                (Tab::Logs, ("📝  Logs", ViewMode::Advanced)),
+                (Tab::Debug, ("🐞  Debug", ViewMode::Advanced)),
+                (Tab::About, ("ℹ  About", ViewMode::Basic)),
             ]
             .into_iter()
             .collect(),
@@ -147,6 +155,16 @@ impl eframe::App for Dashboard {
 
         let connected_to_server = self.data_sources.server_connected();
 
+        // Safety net for a tab that is not listed in the current mode (e.g. the user went back to
+        // Basic while sitting on Logs): a tab the sidebar does not offer must never be rendered.
+        if self
+            .tab_labels
+            .get(&self.selected_tab)
+            .is_none_or(|(_, min_mode)| self.view_mode < *min_mode)
+        {
+            self.selected_tab = Tab::Devices;
+        }
+
         while let Some(event) = self.data_sources.poll_event() {
             self.logs_tab.push_event(event.inner.clone());
 
@@ -193,6 +211,23 @@ impl eframe::App for Dashboard {
                 | EventType::Haptics(_) => (),
             }
         }
+
+        // Driver registration lives in the Installation tab, which Basic mode hides. Keep the
+        // driver list fresh even then, so the Devices tab can offer to register the driver.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.view_mode == ViewMode::Basic
+            && let Some(request) = self.installation_tab.request_driver_list()
+        {
+            requests.push(request);
+        }
+
+        // Offered from the Devices tab when Basic mode hides the Installation tab and no driver is
+        // registered yet; without a registered driver the headset never shows up in SteamVR.
+        #[cfg(not(target_arch = "wasm32"))]
+        let driver_registration_needed =
+            self.view_mode == ViewMode::Basic && self.installation_tab.missing_driver();
+        #[cfg(target_arch = "wasm32")]
+        let driver_registration_needed = false;
 
         if *self.server_restarting.lock() {
             CentralPanel::default().show(ui, |ui| {
@@ -259,7 +294,13 @@ impl eframe::App for Dashboard {
                     });
 
                     ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-                        for (tab, label) in &self.tab_labels {
+                        for (tab, (label, min_mode)) in &self.tab_labels {
+                            // Basic mode lists only the tabs needed for streaming; the rest are
+                            // development tools and appear after switching to Advanced.
+                            if self.view_mode < *min_mode {
+                                continue;
+                            }
+
                             ui.selectable_value(&mut self.selected_tab, *tab, *label);
                         }
                     });
@@ -304,10 +345,14 @@ impl eframe::App for Dashboard {
                 .frame(Frame::new().inner_margin(Margin::same(20)).fill(theme::BG))
                 .show(ui, |ui| {
                     ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-                        ui.heading(RichText::new(self.tab_labels[&self.selected_tab]).size(25.0));
+                        ui.heading(RichText::new(self.tab_labels[&self.selected_tab].0).size(25.0));
                         match self.selected_tab {
                             Tab::Devices => {
-                                requests.extend(self.connections_tab.ui(ui, connected_to_server));
+                                requests.extend(self.connections_tab.ui(
+                                    ui,
+                                    connected_to_server,
+                                    driver_registration_needed,
+                                ));
                             }
                             Tab::Statistics => {
                                 if let Some(request) = self.statistics_tab.ui(ui) {
@@ -315,7 +360,7 @@ impl eframe::App for Dashboard {
                                 }
                             }
                             Tab::Settings => {
-                                requests.extend(self.settings_tab.ui(ui));
+                                requests.extend(self.settings_tab.ui(ui, &mut self.view_mode));
                             }
                             #[cfg(not(target_arch = "wasm32"))]
                             Tab::Installation => {

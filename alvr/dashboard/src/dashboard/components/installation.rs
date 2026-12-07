@@ -14,32 +14,51 @@ pub enum InstallationTabRequest {
 }
 
 pub struct InstallationTab {
-    drivers: Vec<PathBuf>,
+    // `None` until the first list arrives, so the Devices tab does not flash a "driver missing"
+    // card on every launch while the request is still in flight.
+    drivers: Option<Vec<PathBuf>>,
     last_update_instant: Instant,
 }
 
 impl InstallationTab {
     pub fn new() -> Self {
         Self {
-            drivers: vec![],
+            drivers: None,
             last_update_instant: Instant::now(),
         }
     }
 
     pub fn update_drivers(&mut self, list: Vec<PathBuf>) {
-        self.drivers = list;
+        self.drivers = Some(list);
+    }
+
+    // True only once the driver list is known and empty. Used by the Devices tab, which is the
+    // only place a Basic mode user can register the driver: in Basic mode this tab is hidden, so
+    // the registration has to be reachable from somewhere else.
+    pub fn missing_driver(&self) -> bool {
+        self.drivers
+            .as_ref()
+            .is_some_and(|drivers| drivers.is_empty())
+    }
+
+    // Throttled request for the driver list. Split out of `ui` so the dashboard can keep the list
+    // up to date even while this tab is not being drawn (Basic mode hides it).
+    pub fn request_driver_list(&mut self) -> Option<ServerRequest> {
+        let now = Instant::now();
+        if now > self.last_update_instant + DRIVER_UPDATE_INTERVAL {
+            self.last_update_instant = now;
+
+            Some(ServerRequest::GetDriverList)
+        } else {
+            None
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<InstallationTabRequest> {
         let mut requests = vec![];
 
-        let now = Instant::now();
-        if now > self.last_update_instant + DRIVER_UPDATE_INTERVAL {
-            requests.push(InstallationTabRequest::ServerRequest(
-                ServerRequest::GetDriverList,
-            ));
-
-            self.last_update_instant = now;
+        if let Some(request) = self.request_driver_list() {
+            requests.push(InstallationTabRequest::ServerRequest(request));
         }
 
         ui.vertical_centered_justified(|ui| {
@@ -68,7 +87,7 @@ impl InstallationTab {
                     });
 
                     Grid::new(0).num_columns(2).show(ui, |ui| {
-                        for driver_path in &self.drivers {
+                        for driver_path in self.drivers.iter().flatten() {
                             if ui.button("Remove").clicked() {
                                 requests.push(InstallationTabRequest::ServerRequest(
                                     ServerRequest::UnregisterDriver(driver_path.clone()),
