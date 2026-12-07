@@ -4,6 +4,7 @@ use std::{
     fmt::{self, Display, Formatter},
     fs,
     path::PathBuf,
+    process::Command,
     vec,
 };
 use xshell::{Shell, cmd};
@@ -68,6 +69,36 @@ pub fn build_server_lib(profile: Profile, root: Option<String>, reproducible: bo
 
     let out = build_dir.join("alvr_server_core.h");
     cmd!(sh, "cbindgen --output {out}").run().unwrap();
+}
+
+/// Force-terminates every process that may keep a handle on the streamer libraries. Steam and
+/// SteamVR load the OpenVR driver DLL (and everything it depends on) into their own processes, so
+/// copying the freshly built library fails with "Access is denied" as long as any of them is alive.
+/// The Steam client helpers are killed too, because `steam.exe` alone is not enough. Errors are
+/// ignored on purpose: they only mean that the given process was not running.
+fn kill_blocking_processes() {
+    if !cfg!(windows) {
+        return;
+    }
+
+    println!("Closing Steam and SteamVR processes that may lock the streamer DLLs...");
+
+    for image_name in [
+        // Steam client and its helper/service processes.
+        "steam.exe",
+        "steamwebhelper.exe",
+        "steamservice.exe",
+        // SteamVR runtime, which loads the ALVR driver.
+        "vrserver.exe",
+        "vrmonitor.exe",
+        "vrcompositor.exe",
+        // Our own dashboard, which keeps the driver DLL open as well.
+        "ALVR Dashboard.exe",
+    ] {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", image_name])
+            .output();
+    }
 }
 
 pub fn build_streamer(
@@ -148,6 +179,10 @@ pub fn build_streamer(
         )
         .run()
         .unwrap();
+
+        // Steam and SteamVR still have the previous driver DLL loaded, which makes the copy below
+        // fail. Close them first.
+        kill_blocking_processes();
 
         sh.copy_file(
             artifacts_dir.join(afs::dynlib_fname("alvr_server_openvr")),
