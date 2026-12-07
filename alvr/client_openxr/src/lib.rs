@@ -25,8 +25,18 @@ use interaction::{InteractionContext, InteractionSourcesConfig};
 use lobby::Lobby;
 use openxr as xr;
 use passthrough::PassthroughLayer;
-use std::{ffi::CStr, path::Path, rc::Rc, sync::Arc, thread, time::Duration};
+use std::{
+    ffi::CStr,
+    path::Path,
+    rc::Rc,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 use stream::StreamContext;
+
+// Minimum interval between two retry requests triggered with the B button.
+const RETRY_BUTTON_DEBOUNCE: Duration = Duration::from_millis(500);
 
 fn from_xr_vec3(v: xr::Vector3f) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
@@ -412,6 +422,7 @@ pub fn entry_point() {
 
         let mut event_storage = xr::EventDataBuffer::new();
         let mut headset_is_worn = true;
+        let mut last_retry_press = Instant::now();
         'render_loop: loop {
             while let Some(event) = xr_instance.poll_event(&mut event_storage).unwrap() {
                 match event {
@@ -577,6 +588,18 @@ pub fn entry_point() {
                         }
                     }
                 }
+            }
+
+            // The HUD tells the user to press B when the connection is not available. This is only
+            // polled in the lobby: while streaming, B keeps being forwarded to the server as a
+            // regular controller input.
+            if stream_context.is_none()
+                && last_retry_press.elapsed() > RETRY_BUTTON_DEBOUNCE
+                && interaction::retry_button_pressed(&xr_session, &interaction_context.read())
+            {
+                info!("Connection retry requested with the B button");
+                core_context.retry_connection();
+                last_retry_press = Instant::now();
             }
 
             let frame_state = match xr_frame_waiter.wait() {

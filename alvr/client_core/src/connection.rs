@@ -26,7 +26,11 @@ use alvr_sockets::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -43,6 +47,18 @@ const STREAM_STARTING_MESSAGE: &str = "Starting stream...";
 const SERVER_RESTART_MESSAGE: &str = "PC is restarting...";
 const SERVER_DISCONNECTED_MESSAGE: &str = "PC disconnected.";
 const CONNECTION_TIMEOUT_MESSAGE: &str = "Connection timeout.";
+const CONNECTION_ERROR_MESSAGE: &str = "Connection error.";
+
+// Appended to the HUD messages shown while the connection is not available. The B button is
+// polled in the lobby (see `client_openxr`), which is also when these messages are visible.
+const RETRY_HINT: &str = "\nPress B to retry";
+
+pub(crate) const RETRY_MESSAGE: &str = "Reconnecting...";
+
+/// Adds the manual retry hint to a HUD message shown while not connected.
+fn with_retry_hint(message: &str) -> String {
+    format!("{message}{RETRY_HINT}")
+}
 
 const SOCKET_INIT_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const CONNECTION_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -58,6 +74,10 @@ pub type DecoderCallback = dyn FnMut(Duration, &[u8]) -> bool + Send;
 pub struct ConnectionContext {
     pub state: RwLock<ConnectionState>,
     pub disconnected_notif: Condvar,
+    /// Incremented when a new connection attempt is requested manually (see
+    /// `ClientCoreContext::retry_connection`). The discovery loop compares it with the value
+    /// captured when the current attempt started, see [`should_restart_discovery`].
+    pub retry_epoch: AtomicU64,
     pub control_sender: Mutex<Option<StreamSender<ClientControlPacket>>>,
     pub tracking_sender: Mutex<Option<StreamSender<TrackingData>>>,
     pub statistics_sender: Mutex<Option<StreamSender<ClientStatistics>>>,
@@ -67,7 +87,7 @@ pub struct ConnectionContext {
     pub max_prediction: RwLock<Duration>,
 }
 
-fn set_hud_message(event_queue: &Mutex<VecDeque<ClientCoreEvent>>, message: &str) {
+pub(crate) fn set_hud_message(event_queue: &Mutex<VecDeque<ClientCoreEvent>>, message: &str) {
     event_queue
         .lock()
         .push_back(ClientCoreEvent::UpdateHudMessage(message.to_owned()));
@@ -75,6 +95,24 @@ fn set_hud_message(event_queue: &Mutex<VecDeque<ClientCoreEvent>>, message: &str
 
 fn is_streaming(ctx: &ConnectionContext) -> bool {
     *ctx.state.read() == ConnectionState::Streaming
+}
+
+/// Returns true if a new attempt was requested after the current one started. Restarting the
+/// discovery loop recreates the announcer and listener sockets, which recovers from a socket left
+/// in a broken state by a server (or SteamVR) restart.
+fn should_restart_discovery(attempt_epoch: u64, requested_epoch: u64) -> bool {
+    attempt_epoch != requested_epoch
+}
+
+/// A manual retry only interrupts an active stream. For every other state the discovery loop is
+/// restarted through the retry epoch instead: forcing `Disconnecting` while idle would leave
+/// `ClientCoreContext::pause` waiting on a notification that never comes.
+pub(crate) fn retry_state_transition(state: ConnectionState) -> ConnectionState {
+    if state == ConnectionState::Streaming {
+        ConnectionState::Disconnecting
+    } else {
+        state
+    }
 }
 
 pub fn connection_lifecycle_loop(
@@ -95,8 +133,8 @@ pub fn connection_lifecycle_loop(
                 Arc::clone(&lifecycle_state),
                 Arc::clone(&event_queue),
             ) {
-                set_hud_message(&event_queue, "Connection error.");
-                error!("Connection error: {e}");
+                set_hud_message(&event_queue, &with_retry_hint(CONNECTION_ERROR_MESSAGE));
+                error!("{CONNECTION_ERROR_MESSAGE} {e}");
             }
         } else {
             debug!("Skip try connection because the device is sleeping");
@@ -125,8 +163,16 @@ fn connection_pipeline(
         let listener_socket =
             alvr_sockets::get_server_listener(HANDSHAKE_ACTION_TIMEOUT).to_con()?;
 
+        let attempt_epoch = ctx.retry_epoch.load(Ordering::Relaxed);
+
         loop {
             if *lifecycle_state.write() != LifecycleState::Resumed {
+                return Ok(());
+            }
+
+            // A manual retry restarts the whole attempt, including the sockets.
+            if should_restart_discovery(attempt_epoch, ctx.retry_epoch.load(Ordering::Relaxed)) {
+                info!("Retry requested, searching for the server again");
                 return Ok(());
             }
 
@@ -211,7 +257,7 @@ fn connection_pipeline(
         }
         Err(e) => {
             info!("Disconnected from server. Cause: {e}");
-            set_hud_message(&event_queue, SERVER_DISCONNECTED_MESSAGE);
+            set_hud_message(&event_queue, &with_retry_hint(SERVER_DISCONNECTED_MESSAGE));
             return Ok(());
         }
     };
@@ -423,7 +469,7 @@ fn connection_pipeline(
                     && let Err(e) = sender.send_header(&packet)
                 {
                     info!("Disconnected from server. Cause: {e:?}");
-                    set_hud_message(&event_queue, SERVER_DISCONNECTED_MESSAGE);
+                    set_hud_message(&event_queue, &with_retry_hint(SERVER_DISCONNECTED_MESSAGE));
 
                     break;
                 }
@@ -499,7 +545,10 @@ fn connection_pipeline(
                     Err(ConnectionError::TryAgain(_)) => {
                         if Instant::now() > disconnection_deadline {
                             info!("{CONNECTION_TIMEOUT_MESSAGE}");
-                            set_hud_message(&event_queue, CONNECTION_TIMEOUT_MESSAGE);
+                            set_hud_message(
+                                &event_queue,
+                                &with_retry_hint(CONNECTION_TIMEOUT_MESSAGE),
+                            );
                             disconnect_notif.notify_one();
                         } else {
                             continue;
@@ -507,7 +556,10 @@ fn connection_pipeline(
                     }
                     Err(e) => {
                         info!("{SERVER_DISCONNECTED_MESSAGE} Cause: {e}");
-                        set_hud_message(&event_queue, SERVER_DISCONNECTED_MESSAGE);
+                        set_hud_message(
+                            &event_queue,
+                            &with_retry_hint(SERVER_DISCONNECTED_MESSAGE),
+                        );
                         disconnect_notif.notify_one();
                     }
                 }
@@ -531,7 +583,10 @@ fn connection_pipeline(
                     Err(ConnectionError::TryAgain(_)) => continue,
                     Err(e) => {
                         info!("Disconnected from server. Cause: {e}");
-                        set_hud_message(&event_queue, SERVER_DISCONNECTED_MESSAGE);
+                        set_hud_message(
+                            &event_queue,
+                            &with_retry_hint(SERVER_DISCONNECTED_MESSAGE),
+                        );
                         disconnect_notif.notify_one();
 
                         return;
@@ -603,4 +658,61 @@ fn connection_pipeline(
     dbg_connection!("connection_pipeline: End");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_errors_show_the_retry_hint() {
+        assert_eq!(
+            with_retry_hint(CONNECTION_ERROR_MESSAGE),
+            "Connection error.\nPress B to retry"
+        );
+        assert_eq!(
+            with_retry_hint(CONNECTION_TIMEOUT_MESSAGE),
+            "Connection timeout.\nPress B to retry"
+        );
+        assert_eq!(
+            with_retry_hint(SERVER_DISCONNECTED_MESSAGE),
+            "PC disconnected.\nPress B to retry"
+        );
+        // The server comes back on its own after a restart, so no hint is needed.
+        assert!(!SERVER_RESTART_MESSAGE.contains("Press B"));
+    }
+
+    #[test]
+    fn manual_retry_only_interrupts_an_active_stream() {
+        assert_eq!(
+            retry_state_transition(ConnectionState::Streaming),
+            ConnectionState::Disconnecting
+        );
+
+        for state in [
+            ConnectionState::Disconnected,
+            ConnectionState::Connecting,
+            ConnectionState::Connected,
+            ConnectionState::Disconnecting,
+        ] {
+            assert_eq!(retry_state_transition(state.clone()), state);
+        }
+    }
+
+    #[test]
+    fn retry_request_restarts_stale_discovery_attempt() {
+        let ctx = ConnectionContext::default();
+        let attempt_epoch = ctx.retry_epoch.load(Ordering::Relaxed);
+        assert!(!should_restart_discovery(
+            attempt_epoch,
+            ctx.retry_epoch.load(Ordering::Relaxed)
+        ));
+
+        ctx.retry_epoch.fetch_add(1, Ordering::Relaxed);
+
+        assert!(should_restart_discovery(
+            attempt_epoch,
+            ctx.retry_epoch.load(Ordering::Relaxed)
+        ));
+    }
 }

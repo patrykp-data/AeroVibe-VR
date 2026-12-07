@@ -178,6 +178,8 @@ pub struct InteractionContext {
     platform: Platform,
     pub action_set: xr::ActionSet,
     pub button_actions: HashMap<u64, ButtonAction>,
+    /// Polled only in the lobby: asks the client core to start a new connection attempt.
+    pub retry_action: xr::Action<bool>,
     pub hands_interaction: [HandInteraction; 2],
     multimodal_handle: Option<MultimodalMeta>,
     pub multimodal_hands_enabled: bool,
@@ -281,6 +283,33 @@ impl InteractionContext {
                     bindings.push(binding(action, path));
                 }
             }
+        }
+
+        // Manual reconnect. Bound to the B button of the right controller, or to the menu button
+        // when the controller profile has no B (e.g. Vive wands, Focus 3, Pico G3). It is polled
+        // only while the lobby is rendered, so during streaming the button keeps being forwarded
+        // to the server as a regular input.
+        let retry_action = action_set
+            .create_action("retry_connection", "Retry connection", &[])
+            .unwrap();
+
+        if button_set.contains(&*alvr_common::RIGHT_B_CLICK_ID) {
+            bindings.push(binding(
+                &retry_action,
+                BUTTON_INFO
+                    .get(&*alvr_common::RIGHT_B_CLICK_ID)
+                    .unwrap()
+                    .path,
+            ));
+        }
+        if button_set.contains(&*alvr_common::RIGHT_MENU_CLICK_ID) {
+            bindings.push(binding(
+                &retry_action,
+                BUTTON_INFO
+                    .get(&*alvr_common::RIGHT_MENU_CLICK_ID)
+                    .unwrap()
+                    .path,
+            ));
         }
 
         bindings.push(binding(
@@ -449,6 +478,7 @@ impl InteractionContext {
             platform,
             action_set,
             button_actions,
+            retry_action,
             hands_interaction: [
                 HandInteraction {
                     controllers_profile_id,
@@ -949,6 +979,19 @@ pub fn update_buttons(
     }
 
     button_entries
+}
+
+/// Returns true only on the frame the retry button is pressed. The action is bound to the B button
+/// of the right controller (or the menu button on controllers without B) and must be polled only
+/// in the lobby: while streaming the same button is forwarded to the server as a regular input.
+pub fn retry_button_pressed(
+    xr_session: &xr::Session<xr::OpenGlEs>,
+    interaction_ctx: &InteractionContext,
+) -> bool {
+    interaction_ctx
+        .retry_action
+        .state(xr_session, xr::Path::NULL)
+        .is_ok_and(|state| state.is_active && state.current_state && state.changed_since_last_sync)
 }
 
 pub fn get_face_data(

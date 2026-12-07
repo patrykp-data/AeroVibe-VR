@@ -31,7 +31,7 @@ use alvr_system_info::Platform;
 use connection::{ConnectionContext, DecoderCallback};
 use std::{
     collections::{HashSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -285,6 +285,28 @@ impl ClientCoreContext {
 
         // The connection loop observes changes on this value
         *self.connection_context.state.write() = ConnectionState::Disconnecting;
+    }
+
+    /// Forces a new connection attempt, recreating the sockets used to find the server. Called by
+    /// the client UI, e.g. the B button on the right controller after a timeout.
+    pub fn retry_connection(&self) {
+        dbg_client_core!("retry_connection");
+
+        // The discovery loop compares this with the value captured when the attempt started.
+        self.connection_context
+            .retry_epoch
+            .fetch_add(1, Ordering::Relaxed);
+
+        // An ongoing stream must be interrupted first. This is deliberately limited to the
+        // streaming state: forcing Disconnecting while idle would leave pause() waiting forever.
+        let mut state = self.connection_context.state.write();
+        let next_state = connection::retry_state_transition(state.clone());
+        if next_state != *state {
+            *state = next_state;
+        }
+        drop(state);
+
+        connection::set_hud_message(&self.event_queue, connection::RETRY_MESSAGE);
     }
 
     /// Returns metadata matching this decoded frame, if available.
