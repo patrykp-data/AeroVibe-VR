@@ -450,6 +450,46 @@ shutterring and high encode/decode latency!"
     })
 }
 
+// Client-side sharpening. Unlike the server-side color correction
+// (session_settings.video.color_correction), this one runs on the headset GPU, so it applies in
+// real-time and never restarts SteamVR. Enabling it also turns on the whole post-processing pass,
+// which includes the hardware super sampling used for flicker reduction.
+pub fn sharpening_schema() -> PresetSchemaNode {
+    const PREFIX: &str = "session_settings.video.clientside_post_processing";
+
+    PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
+        name: "Sharpening".into(),
+        strings: [(
+            "help".into(),
+            "Improves clarity of high contrast edges and counteracts blur.\n\
+Useful when the input resolution is low compared to the headset display.\n\
+Available on Quest and Pico headsets; the change applies in real-time, without restarting SteamVR.\n\
+Enabling sharpening also enables the client-side post-processing pass as a whole, which includes hardware super sampling (flicker reduction)."
+                .into(),
+        )]
+        .into_iter()
+        .collect(),
+        flags: HashSet::new(),
+        options: ["Disabled", "Normal", "Quality"]
+            .into_iter()
+            .map(|mode| HigherOrderChoiceOption {
+                display_name: mode.into(),
+                modifiers: if mode == "Disabled" {
+                    vec![bool_modifier(&format!("{PREFIX}.enabled"), false)]
+                } else {
+                    vec![
+                        bool_modifier(&format!("{PREFIX}.enabled"), true),
+                        string_modifier(&format!("{PREFIX}.content.sharpening.variant"), mode),
+                    ]
+                },
+                content: None,
+            })
+            .collect(),
+        default_option_display_name: "Disabled".into(),
+        gui: ChoiceControlType::ButtonGroup,
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub fn game_audio_schema() -> PresetSchemaNode {
     PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {

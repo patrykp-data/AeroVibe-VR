@@ -5,6 +5,7 @@ use super::{
 use crate::dashboard::ServerRequest;
 use alvr_common::ConnectionState;
 use alvr_gui_common::{DisplayString, theme};
+use alvr_packets::PathValuePair;
 use alvr_session::{SessionConfig, Settings};
 use alvr_sockets::WIRED_CLIENT_HOSTNAME;
 use eframe::egui::{Align, Frame, Grid, Layout, RichText, ScrollArea, Ui};
@@ -19,12 +20,26 @@ use std::time::Instant;
 const DATA_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 const MIN_COLUMN_SIZE: f32 = 300.0;
 
+// Shown right next to the mode switch, so it is always clear what the current mode hides.
+const BASIC_MODE_HINT: &str = "Only the settings that matter for comfort. Foveation, encoder and network tuning are set automatically by the quality preset.";
+const ADVANCED_MODE_HINT: &str = "Full list of settings, including foveation, encoder tuning and network. Changing them can degrade the experience.";
+
+// Two levels of detail for the same settings. "Basic" deliberately keeps the dangerous and
+// hardware dependent parameters out of reach; they are still applied, but by the quality preset
+// instead of the user. "Advanced" is the full, unmodified schema tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Basic,
+    Advanced,
+}
+
 struct TopLevelEntry {
     id: DisplayString,
     control: SettingControl,
 }
 
 pub struct SettingsTab {
+    view_mode: ViewMode,
     selected_top_tab_id: String,
     quality_preset: PresetControl,
     bitrate_slider: PresetControl,
@@ -35,6 +50,9 @@ pub struct SettingsTab {
     codec_preset: PresetControl,
     game_audio_preset: PresetControl,
     microphone_preset: PresetControl,
+    // Client-side sharpening. It runs on the headset GPU, so unlike the server-side color
+    // correction it applies in real-time, without restarting SteamVR.
+    sharpening_preset: PresetControl,
     hand_tracking_interaction_preset: PresetControl,
     eye_face_tracking_preset: PresetControl,
     top_level_entries: Vec<TopLevelEntry>,
@@ -87,6 +105,10 @@ impl SettingsTab {
             .collect();
 
         Self {
+            // A fresh dashboard always starts in the safe mode. The switch on top of the tab lets
+            // the user opt into the full tree; the choice is intentionally not persisted, so
+            // every launch starts safe again.
+            view_mode: ViewMode::Basic,
             selected_top_tab_id: "presets".into(),
             quality_preset: PresetControl::new(builtin_schema::quality_preset_schema()),
             bitrate_slider: PresetControl::new(builtin_schema::bitrate_slider_schema()),
@@ -97,6 +119,7 @@ impl SettingsTab {
             codec_preset: PresetControl::new(builtin_schema::codec_preset_schema()),
             game_audio_preset: PresetControl::new(builtin_schema::game_audio_schema()),
             microphone_preset: PresetControl::new(builtin_schema::microphone_schema()),
+            sharpening_preset: PresetControl::new(builtin_schema::sharpening_schema()),
             hand_tracking_interaction_preset: PresetControl::new(
                 builtin_schema::hand_tracking_interaction_schema(),
             ),
@@ -129,6 +152,8 @@ impl SettingsTab {
             .update_session_settings(&settings_json, usb_connection);
         self.microphone_preset
             .update_session_settings(&settings_json, usb_connection);
+        self.sharpening_preset
+            .update_session_settings(&settings_json, usb_connection);
         self.hand_tracking_interaction_preset
             .update_session_settings(&settings_json, usb_connection);
         self.eye_face_tracking_preset
@@ -150,6 +175,93 @@ impl SettingsTab {
         }
 
         let mut path_value_pairs = vec![];
+
+        self.view_mode_switch(ui);
+
+        if self.view_mode == ViewMode::Basic {
+            self.basic_settings_ui(ui, &mut path_value_pairs);
+        } else {
+            self.advanced_settings_ui(ui, &mut path_value_pairs);
+        }
+
+        if !path_value_pairs.is_empty() {
+            requests.push(ServerRequest::SetSessionValues(path_value_pairs));
+        }
+
+        requests
+    }
+
+    // The mode switch sits above everything else in the tab, so the active mode is always visible
+    // and switching is a single click, without hunting through menus.
+    fn view_mode_switch(&mut self, ui: &mut Ui) {
+        Frame::group(ui.style())
+            .fill(theme::DARKER_BG)
+            .inner_margin(theme::FRAME_PADDING)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(
+                        &mut self.view_mode,
+                        ViewMode::Basic,
+                        RichText::new("Basic").raised().size(15.0),
+                    );
+                    ui.selectable_value(
+                        &mut self.view_mode,
+                        ViewMode::Advanced,
+                        RichText::new("Advanced").raised().size(15.0),
+                    );
+                    ui.add_space(theme::FRAME_TEXT_SPACING);
+                    ui.label(
+                        RichText::new(match self.view_mode {
+                            ViewMode::Basic => BASIC_MODE_HINT,
+                            ViewMode::Advanced => ADVANCED_MODE_HINT,
+                        })
+                        .size(11.0),
+                    );
+                })
+            });
+
+        ui.add_space(theme::FRAME_TEXT_SPACING);
+    }
+
+    // The curated view: only these rows are reachable in Basic mode, so a setting that could break
+    // the stream cannot be changed by accident. The hidden parameters (resolution, foveation,
+    // encoder preset, network) are still applied, but by the quality preset row.
+    fn basic_settings_ui(&mut self, ui: &mut Ui, path_value_pairs: &mut Vec<PathValuePair>) {
+        ScrollArea::new([false, true])
+            .id_salt("basic_settings_scroll")
+            .show(ui, |ui| {
+                Grid::new("basic_settings_grid")
+                    .striped(true)
+                    .num_columns(2)
+                    .min_col_width(MIN_COLUMN_SIZE)
+                    .show(ui, |ui| {
+                        path_value_pairs.extend(self.quality_preset.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.bitrate_slider.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.codec_preset.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.framerate_preset.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.game_audio_preset.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.microphone_preset.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.sharpening_preset.ui(ui));
+                        ui.end_row();
+                    })
+            });
+    }
+
+    // The full settings tree: the presets tab plus every top level section, exactly as declared in
+    // the session settings schema.
+    fn advanced_settings_ui(&mut self, ui: &mut Ui, path_value_pairs: &mut Vec<PathValuePair>) {
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
             Frame::group(ui.style())
                 .fill(theme::DARKER_BG)
@@ -251,11 +363,5 @@ impl SettingsTab {
                         })
                 });
         }
-
-        if !path_value_pairs.is_empty() {
-            requests.push(ServerRequest::SetSessionValues(path_value_pairs));
-        }
-
-        requests
     }
 }
