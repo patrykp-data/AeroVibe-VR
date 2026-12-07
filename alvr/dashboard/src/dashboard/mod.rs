@@ -165,7 +165,7 @@ impl eframe::App for Dashboard {
                     let settings = session.to_settings();
 
                     self.connections_tab.update_client_list(&session);
-                    self.settings_tab.update_session(&session.session_settings);
+                    self.settings_tab.update_session(&session);
                     self.logs_tab.update_settings(&settings);
                     self.notification_bar.update_settings(&settings);
                     if self.just_opened {

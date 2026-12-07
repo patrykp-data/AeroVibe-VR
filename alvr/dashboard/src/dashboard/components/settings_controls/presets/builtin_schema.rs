@@ -1,5 +1,6 @@
 use super::schema::{
-    HigherOrderChoiceOption, HigherOrderChoiceSchema, PresetModifier, PresetSchemaNode,
+    ConnectionAwareChoiceSchema, HigherOrderChoiceOption, HigherOrderChoiceSchema, PresetModifier,
+    PresetSchemaNode, SliderSchema,
 };
 use crate::dashboard::components::presets::schema::PresetModifierOperation;
 use settings_schema::ChoiceControlType;
@@ -109,22 +110,231 @@ pub fn framerate_schema() -> PresetSchemaNode {
     })
 }
 
+// One preset sets every visual parameter at once. Bitrate is picked from the list matching the
+// detected transport, so a wired connection can use the higher values.
+struct QualityPreset {
+    name: &'static str,
+    width: &'static str,
+    framerate: u32,
+    wifi_bitrate: u32,
+    usb_bitrate: u32,
+    foveation: ([f32; 2], [f32; 2]),
+    encoder: (&'static str, &'static str),
+}
+
+const QUALITY_PRESETS: [QualityPreset; 4] = [
+    QualityPreset {
+        name: "Low",
+        width: "1856",
+        framerate: 72,
+        wifi_bitrate: 40,
+        usb_bitrate: 80,
+        foveation: ([0.45, 0.40], [4.0, 5.0]),
+        encoder: ("P1", "Speed"),
+    },
+    QualityPreset {
+        name: "Medium",
+        width: "2144",
+        framerate: 80,
+        wifi_bitrate: 80,
+        usb_bitrate: 160,
+        foveation: ([0.66, 0.60], [6.0, 6.0]),
+        encoder: ("P3", "Balanced"),
+    },
+    QualityPreset {
+        name: "High",
+        width: "2592",
+        framerate: 90,
+        wifi_bitrate: 150,
+        usb_bitrate: 300,
+        foveation: ([0.66, 0.60], [6.0, 6.0]),
+        encoder: ("P3", "Balanced"),
+    },
+    QualityPreset {
+        name: "Ultra",
+        width: "2816",
+        framerate: 90,
+        wifi_bitrate: 250,
+        usb_bitrate: 600,
+        foveation: ([0.80, 0.80], [8.0, 8.0]),
+        encoder: ("P5", "Quality"),
+    },
+];
+
+fn quality_modifiers(
+    resolution_width: &str,
+    framerate: u32,
+    bitrate_mbps: u32,
+    foveation: ([f32; 2], [f32; 2]),
+    encoder_preset: (&str, &str),
+) -> Vec<PresetModifier> {
+    const FOVEATION_PREFIX: &str = "session_settings.video.foveated_encoding";
+
+    let [center_size_x, center_size_y] = foveation.0;
+    let [edge_ratio_x, edge_ratio_y] = foveation.1;
+    let (nv_preset, amd_preset) = encoder_preset;
+
+    vec![
+        string_modifier(
+            "session_settings.video.transcoding_view_resolution.variant",
+            "Absolute",
+        ),
+        num_modifier(
+            "session_settings.video.transcoding_view_resolution.Absolute.width",
+            resolution_width,
+        ),
+        bool_modifier(
+            "session_settings.video.transcoding_view_resolution.Absolute.height.set",
+            false,
+        ),
+        string_modifier(
+            "session_settings.video.emulated_headset_view_resolution.variant",
+            "Absolute",
+        ),
+        num_modifier(
+            "session_settings.video.emulated_headset_view_resolution.Absolute.width",
+            resolution_width,
+        ),
+        bool_modifier(
+            "session_settings.video.emulated_headset_view_resolution.Absolute.height.set",
+            false,
+        ),
+        num_modifier(
+            "session_settings.video.preferred_fps",
+            &format!("{:?}", framerate as f32),
+        ),
+        string_modifier("session_settings.video.bitrate.mode.variant", "ConstantMbps"),
+        num_modifier(
+            "session_settings.video.bitrate.mode.ConstantMbps",
+            &bitrate_mbps.to_string(),
+        ),
+        bool_modifier(&format!("{FOVEATION_PREFIX}.enabled"), true),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.center_size.content[0]"),
+            &center_size_x.to_string(),
+        ),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.center_size.content[1]"),
+            &center_size_y.to_string(),
+        ),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.edge_ratio.content[0]"),
+            &edge_ratio_x.to_string(),
+        ),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.edge_ratio.content[1]"),
+            &edge_ratio_y.to_string(),
+        ),
+        string_modifier(
+            "session_settings.video.encoder_config.nvenc.quality_preset.variant",
+            nv_preset,
+        ),
+        string_modifier(
+            "session_settings.video.encoder_config.quality_preset.variant",
+            amd_preset,
+        ),
+    ]
+}
+
+fn quality_choice_schema(
+    name: &str,
+    help: &str,
+    notice: &str,
+    usb_connection: bool,
+) -> HigherOrderChoiceSchema {
+    HigherOrderChoiceSchema {
+        name: name.into(),
+        strings: [
+            ("help".into(), help.into()),
+            ("notice".into(), notice.into()),
+        ]
+        .into_iter()
+        .collect(),
+        flags: ["steamvr-restart".into()].into_iter().collect(),
+        options: QUALITY_PRESETS
+            .into_iter()
+            .map(|preset| HigherOrderChoiceOption {
+                display_name: preset.name.into(),
+                modifiers: quality_modifiers(
+                    preset.width,
+                    preset.framerate,
+                    if usb_connection {
+                        preset.usb_bitrate
+                    } else {
+                        preset.wifi_bitrate
+                    },
+                    preset.foveation,
+                    preset.encoder,
+                ),
+                content: None,
+            })
+            .collect(),
+        default_option_display_name: "Medium".into(),
+        gui: ChoiceControlType::ButtonGroup,
+    }
+}
+
+pub fn quality_preset_schema() -> PresetSchemaNode {
+    const NAME: &str = "Quality preset";
+    const HELP: &str = "A preset sets resolution, framerate, bitrate, foveation and encoder quality at once, overwriting manual values.\n\
+The codec is NOT part of the preset, because it depends on the GPU, not on the quality level - use the 'Codec preset' row instead.";
+    const WIFI_NOTICE: &str = "No USB connection detected: Wi-Fi bitrates are used (40 / 80 / 150 / 250 Mbps).\n\
+Connect the headset through the 'Wired Connection' (USB/ADB) to use the higher USB bitrates (80 / 160 / 300 / 600 Mbps).";
+    const USB_NOTICE: &str = "USB (ADB) connection detected: USB bitrates are used (80 / 160 / 300 / 600 Mbps).\n\
+Wireless bitrates are restored automatically when the headset connects over Wi-Fi.";
+
+    PresetSchemaNode::ConnectionAwareChoice(ConnectionAwareChoiceSchema {
+        wifi: quality_choice_schema(NAME, HELP, WIFI_NOTICE, false),
+        usb: quality_choice_schema(NAME, HELP, USB_NOTICE, true),
+    })
+}
+
+pub fn bitrate_slider_schema() -> PresetSchemaNode {
+    PresetSchemaNode::Slider(SliderSchema {
+        name: "Bitrate".into(),
+        strings: [(
+            "help".into(),
+            "Target constant bitrate: 1-700 Mbps.\n\
+Moving the slider switches the bitrate mode to 'Constant' (the Adaptive mode ignores this value).\n\
+Wireless (Wi-Fi 5): 40-80 Mbps. Wi-Fi 6/6E/7: 100-250 Mbps. USB (ADB) cable: up to 500-700 Mbps.\n\
+A value set here stays in effect until a quality preset is clicked."
+                .into(),
+        )]
+        .into_iter()
+        .collect(),
+        target_path: "session_settings.video.bitrate.mode.ConstantMbps".into(),
+        forced_variant_path: Some("session_settings.video.bitrate.mode.variant".into()),
+        forced_variant: Some("ConstantMbps".into()),
+        // Note: same as the session settings default, so that the reset button restores it.
+        default: 30.0,
+        min: 1.0,
+        max: 700.0,
+        step: 1.0,
+        suffix: Some("Mbps".into()),
+    })
+}
+
 pub fn codec_preset_schema() -> PresetSchemaNode {
     PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
         name: "Codec preset".into(),
         strings: [
             (
-            "notice".into(),
-            "AV1 encoding is only supported on RDNA3, Ada Lovelace, Intel ARC or newer GPUs (AMD RX 7xxx+ , NVIDIA RTX 40xx+, Intel ARC)
-and on headsets that have XR2 Gen 2 onboard (Quest 3, Pico 4 Ultra).\n
-H264 encoding is currently NOT supported on Intel ARC GPUs on Windows."
-                .into(),
+                "help".into(),
+                "The codec depends on the GPU and on the headset decoder, not on the quality preset - pick the one matching your hardware.".into(),
+            ),
+            (
+                "notice".into(),
+                "AV1: only for NVIDIA RTX 40xx (Ada), AMD RX 7000+ (RDNA3) or Intel ARC GPUs, and headsets with XR2 Gen 2 (Quest 3, Pico 4 Ultra).\n\
+HEVC (H.265): recommended for older GPUs - better quality than H.264 at the same bitrate.\n\
+H.264: the most compatible option, but the lowest quality at high bitrates.\n\
+H.264 encoding is currently NOT supported on Intel ARC GPUs on Windows."
+                    .into(),
             ),
         ]
         .into_iter()
         .collect(),
         flags: ["steamvr-restart".into()].into_iter().collect(),
-        options: [("H264", "H264"), ("HEVC", "Hevc"), ("AV1", "AV1")]
+        options: [("H.264", "H264"), ("HEVC", "Hevc"), ("AV1", "AV1")]
             .into_iter()
             .map(|(key, val_codec)| HigherOrderChoiceOption {
                 display_name: key.into(),
@@ -137,7 +347,7 @@ H264 encoding is currently NOT supported on Intel ARC GPUs on Windows."
                 content: None,
             })
             .collect(),
-        default_option_display_name: "H264".into(),
+        default_option_display_name: "H.264".into(),
         gui: ChoiceControlType::ButtonGroup,
     })
 }

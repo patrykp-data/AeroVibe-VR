@@ -3,8 +3,10 @@ use super::{
     presets::{PresetControl, builtin_schema},
 };
 use crate::dashboard::ServerRequest;
+use alvr_common::ConnectionState;
 use alvr_gui_common::{DisplayString, theme};
-use alvr_session::{SessionSettings, Settings};
+use alvr_session::{SessionConfig, Settings};
+use alvr_sockets::WIRED_CLIENT_HOSTNAME;
 use eframe::egui::{Align, Frame, Grid, Layout, RichText, ScrollArea, Ui};
 #[cfg(target_arch = "wasm32")]
 use instant::Instant;
@@ -24,6 +26,8 @@ struct TopLevelEntry {
 
 pub struct SettingsTab {
     selected_top_tab_id: String,
+    quality_preset: PresetControl,
+    bitrate_slider: PresetControl,
     resolution_preset: PresetControl,
     framerate_preset: PresetControl,
     encoder_preset: PresetControl,
@@ -36,6 +40,21 @@ pub struct SettingsTab {
     top_level_entries: Vec<TopLevelEntry>,
     session_settings_json: Option<json::Value>,
     last_update_instant: Instant,
+}
+
+// The wired (USB/ADB) mode streams through a forwarded local port, so the client is always seen
+// on the loopback address. A Wi-Fi client has its LAN address, so this check tells the two apart.
+fn is_usb_connection(session: &SessionConfig) -> bool {
+    session.client_connections.iter().any(|(hostname, config)| {
+        let active = matches!(
+            config.connection_state,
+            ConnectionState::Connecting | ConnectionState::Connected | ConnectionState::Streaming
+        );
+
+        active
+            && (hostname.as_str() == WIRED_CLIENT_HOSTNAME
+                || config.current_ip.is_some_and(|ip| ip.is_loopback()))
+    })
 }
 
 impl SettingsTab {
@@ -69,6 +88,8 @@ impl SettingsTab {
 
         Self {
             selected_top_tab_id: "presets".into(),
+            quality_preset: PresetControl::new(builtin_schema::quality_preset_schema()),
+            bitrate_slider: PresetControl::new(builtin_schema::bitrate_slider_schema()),
             resolution_preset: PresetControl::new(builtin_schema::resolution_schema()),
             framerate_preset: PresetControl::new(builtin_schema::framerate_schema()),
             encoder_preset: PresetControl::new(builtin_schema::encoder_preset_schema()),
@@ -86,25 +107,32 @@ impl SettingsTab {
         }
     }
 
-    pub fn update_session(&mut self, session_settings: &SessionSettings) {
-        let settings_json = json::to_value(session_settings).unwrap();
+    pub fn update_session(&mut self, session: &SessionConfig) {
+        let settings_json = json::to_value(&session.session_settings).unwrap();
+        let usb_connection = is_usb_connection(session);
 
+        self.quality_preset
+            .update_session_settings(&settings_json, usb_connection);
+        self.bitrate_slider
+            .update_session_settings(&settings_json, usb_connection);
         self.resolution_preset
-            .update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
         self.framerate_preset
-            .update_session_settings(&settings_json);
-        self.encoder_preset.update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
+        self.encoder_preset
+            .update_session_settings(&settings_json, usb_connection);
         self.foveation_preset
-            .update_session_settings(&settings_json);
-        self.codec_preset.update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
+        self.codec_preset
+            .update_session_settings(&settings_json, usb_connection);
         self.game_audio_preset
-            .update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
         self.microphone_preset
-            .update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
         self.hand_tracking_interaction_preset
-            .update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
         self.eye_face_tracking_preset
-            .update_session_settings(&settings_json);
+            .update_session_settings(&settings_json, usb_connection);
 
         self.session_settings_json = Some(settings_json);
     }
@@ -153,6 +181,12 @@ impl SettingsTab {
                         .num_columns(2)
                         .min_col_width(MIN_COLUMN_SIZE)
                         .show(ui, |ui| {
+                            path_value_pairs.extend(self.quality_preset.ui(ui));
+                            ui.end_row();
+
+                            path_value_pairs.extend(self.bitrate_slider.ui(ui));
+                            ui.end_row();
+
                             path_value_pairs.extend(self.resolution_preset.ui(ui));
                             ui.end_row();
 

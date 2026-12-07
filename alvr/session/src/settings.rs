@@ -360,7 +360,7 @@ pub struct DecoderLatencyLimiter {
 #[schema(gui = "button_group")]
 pub enum BitrateMode {
     #[schema(strings(display_name = "Constant"))]
-    ConstantMbps(#[schema(gui(slider(min = 5, max = 1000, logarithmic)), suffix = "Mbps")] u64),
+    ConstantMbps(#[schema(gui(slider(min = 1, max = 700)), suffix = "Mbps")] u64),
 
     #[schema(collapsible)]
     Adaptive {
@@ -511,7 +511,7 @@ pub struct ColorCorrectionConfig {
 #[schema(gui = "button_group")]
 pub enum CodecType {
     #[default]
-    #[schema(strings(display_name = "h264"))]
+    #[schema(strings(display_name = "H.264"))]
     H264 = 0,
     #[schema(strings(display_name = "HEVC"))]
     Hevc = 1,
@@ -688,7 +688,9 @@ pub struct VideoConfig {
     pub bitrate: BitrateConfig,
 
     #[schema(strings(
-        help = "HEVC may provide better visual fidelity at the cost of increased encoder latency"
+        help = "For NVIDIA RTX 40xx, AMD RX 7000+ or Intel ARC GPUs choose AV1 (the headset must support AV1 decoding, e.g. Quest 3, Pico 4 Ultra).
+For older GPUs choose HEVC.
+H.264 is the most compatible option, but it gives the lowest quality at high bitrates."
     ))]
     #[schema(flag = "steamvr-restart")]
     pub preferred_codec: CodecType,
