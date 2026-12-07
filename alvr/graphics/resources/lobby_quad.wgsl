@@ -29,10 +29,12 @@ fn fragment_main(@location(0) uv: vec2f) -> @location(0) vec4f {
         let world_xz = (uv - 0.5) * imm.floor_side;
 
         let ground_center = vec3f(0.0, 0.0, 0.0);
-        let ground_horizon = vec3f(0.0, 0.0, 0.015);
+        // Very dark, slightly warm horizon so the dark background matches the accent palette
+        let ground_horizon = vec3f(0.015, 0.006, 0.0);
 
-        let grid_close = vec3f(0.114, 0.545, 0.804);
-        let grid_far = vec3f(0.259, 0.863, 0.886);
+        // AeroVibe secondary color: #FF9900 close up, lighter tint #FFBF66 at distance
+        let grid_close = vec3f(1.0, 0.6, 0.0);
+        let grid_far = vec3f(1.0, 0.749, 0.4);
 
         let line_fade_start = 10.0;
         let line_fade_end = 50.0;

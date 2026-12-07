@@ -45,6 +45,19 @@ const HUD_SIDE: f32 = 3.5;
 const HUD_TEXTURE_SIDE: usize = 1024;
 const FONT_SIZE: f32 = 50.0;
 
+// AeroVibe brand colors. This is the single source of truth for the colors of the in-headset
+// client UI (HUD and tracking visuals). Backgrounds are intentionally kept dark: see the clear
+// color below and the ground/horizon colors in `lobby_quad.wgsl`.
+pub const ACCENT_RGB: [u8; 3] = [255, 51, 0]; // #FF3300
+pub const SECONDARY_RGB: [u8; 3] = [255, 153, 0]; // #FF9900
+
+/// Main accent: HUD text, hands and controller visuals.
+pub const ACCENT: [u8; 4] = [ACCENT_RGB[0], ACCENT_RGB[1], ACCENT_RGB[2], 255];
+/// Secondary color: external motion trackers.
+pub const SECONDARY: [u8; 4] = [SECONDARY_RGB[0], SECONDARY_RGB[1], SECONDARY_RGB[2], 255];
+/// Detached/inactive devices: secondary color at ~40% brightness.
+pub const SECONDARY_DIM: [u8; 4] = [102, 61, 0, 255]; // #663D00
+
 const FAST_BORDER_OFFSETS: [IVec2; 8] = [
     IVec2::new(0, -3),
     IVec2::new(2, -2),
@@ -359,9 +372,11 @@ impl LobbyRenderer {
                         let coord = (y as usize * HUD_TEXTURE_SIDE + x as usize) * 4;
                         let value = (alpha * 255.0) as u8;
 
-                        buffer[coord] = value;
-                        buffer[coord + 1] = value;
-                        buffer[coord + 2] = value;
+                        // Tint the glyphs with the accent color (alpha coverage stays in the
+                        // channels below, so the outline/blending math is unchanged)
+                        buffer[coord] = (value as u16 * ACCENT_RGB[0] as u16 / 255) as u8;
+                        buffer[coord + 1] = (value as u16 * ACCENT_RGB[1] as u16 / 255) as u8;
+                        buffer[coord + 2] = (value as u16 * ACCENT_RGB[2] as u16 / 255) as u8;
 
                         // Render opacity with border
                         for offset in &FAST_BORDER_OFFSETS {
@@ -421,10 +436,11 @@ impl LobbyRenderer {
             let view_proj = super::projection_from_fov(view_input.view_params.fov) * view;
 
             let clear_color = if render_background {
+                // Kept very dark, only warmed up to match the accent palette (was dark navy)
                 Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.02,
+                    r: 0.02,
+                    g: 0.008,
+                    b: 0.0,
                     a: 1.0,
                 }
             } else {
@@ -533,7 +549,7 @@ impl LobbyRenderer {
             pass.set_pipeline(&self.line_pipeline);
             for data in &hand_data {
                 if let Some(skeleton) = data.skeleton_joints {
-                    pass.set_immediates(COLOR_CONST_OFFSET, &[255, 255, 255, 255]);
+                    pass.set_immediates(COLOR_CONST_OFFSET, &ACCENT);
 
                     for (joint1_idx, joint2_idx) in HAND_SKELETON_BONES {
                         let j1_pose = skeleton[joint1_idx];
@@ -549,13 +565,7 @@ impl LobbyRenderer {
                 }
 
                 if let Some(motion) = data.grip_motion {
-                    draw_crosshair(
-                        &mut pass,
-                        &motion,
-                        view_proj,
-                        show_velocities,
-                        &[255, 255, 255, 255],
-                    );
+                    draw_crosshair(&mut pass, &motion, view_proj, show_velocities, &ACCENT);
                 }
 
                 if let Some(motion) = data.detached_grip_motion {
@@ -564,7 +574,7 @@ impl LobbyRenderer {
                         &motion,
                         view_proj,
                         show_velocities,
-                        &[50, 50, 50, 255],
+                        &SECONDARY_DIM,
                     );
                 }
             }
@@ -575,11 +585,13 @@ impl LobbyRenderer {
                     motion,
                     view_proj,
                     show_velocities,
-                    &[255, 255, 255, 255],
+                    &SECONDARY,
                 );
             }
 
             if let Some(skeleton) = &body_skeleton {
+                pass.set_immediates(COLOR_CONST_OFFSET, &SECONDARY);
+
                 let (joints, relations) = match skeleton {
                     BodySkeleton::Fb(skeleton) => {
                         let mut joints = skeleton.upper_body.to_vec();

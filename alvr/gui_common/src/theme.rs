@@ -1,6 +1,8 @@
 use egui::{self, Color32, Context, CornerRadius, Stroke, TextStyle, ThemePreference, Visuals};
 
-pub const ACCENT: Color32 = Color32::from_rgb(0, 76, 176);
+// AeroVibe brand palette. The dark backgrounds (BG/LIGHTER_BG/DARKER_BG) stay untouched.
+pub const ACCENT: Color32 = Color32::from_rgb(255, 51, 0); // #FF3300
+pub const SECONDARY: Color32 = Color32::from_rgb(255, 153, 0); // #FF9900
 pub const BG: Color32 = Color32::from_rgb(30, 30, 30);
 pub const LIGHTER_BG: Color32 = Color32::from_rgb(36, 36, 36);
 pub const SECTION_BG: Color32 = Color32::from_rgb(36, 36, 36);
@@ -14,14 +16,19 @@ pub const CORNER_RADIUS: u8 = 10;
 pub const FRAME_TEXT_SPACING: f32 = 5.0;
 
 pub const OK_GREEN: Color32 = Color32::GREEN;
-pub const KO_RED: Color32 = Color32::RED;
+pub const KO_RED: Color32 = ACCENT;
 
 pub mod log_colors {
     use egui::epaint::Color32;
 
-    pub const ERROR_LIGHT: Color32 = Color32::from_rgb(255, 50, 50);
-    pub const WARNING_LIGHT: Color32 = Color32::from_rgb(205, 147, 9);
-    pub const INFO_LIGHT: Color32 = Color32::from_rgb(134, 171, 241);
+    use super::{ACCENT, SECONDARY};
+
+    // These are used both as background colors (paired with black text, see notifications.rs) and
+    // as text colors on the dark background (see logs.rs), so they have to stay bright.
+    // Severity ladder: saturated red -> saturated orange -> pale peach.
+    pub const ERROR_LIGHT: Color32 = ACCENT; // #FF3300
+    pub const WARNING_LIGHT: Color32 = SECONDARY; // #FF9900
+    pub const INFO_LIGHT: Color32 = Color32::from_rgb(255, 204, 153); // #FFCC99
     pub const DEBUG_LIGHT: Color32 = Color32::LIGHT_GRAY;
     pub const EVENT_LIGHT: Color32 = Color32::GRAY;
 }
@@ -30,23 +37,26 @@ pub mod log_colors {
 pub mod graph_colors {
     use egui::Color32;
 
-    // Colors taken from https://colorhunt.co/palette/ff6b6bffd93d6bcb774d96ff
-    pub const RENDER_EXTERNAL: Color32 = Color32::from_rgb(64, 64, 64);
+    use super::{ACCENT, SECONDARY};
+
+    // AeroVibe palette for the charts. The brand accent (#FF3300) and secondary (#FF9900) are used
+    // for the main series; series drawn in the same chart keep distinct hues.
+    pub const RENDER_EXTERNAL: Color32 = Color32::from_rgb(77, 66, 61); // Warm dark gray
     pub const RENDER_EXTERNAL_LABEL: Color32 = Color32::GRAY;
-    pub const RENDER: Color32 = Color32::RED;
+    pub const RENDER: Color32 = ACCENT;
     pub const IDLE: Color32 = Color32::from_rgb(255, 217, 61);
     pub const TRANSCODE: Color32 = Color32::from_rgb(107, 203, 119);
-    pub const NETWORK: Color32 = Color32::from_rgb(77, 150, 255);
+    pub const NETWORK: Color32 = SECONDARY;
 
-    pub const SERVER_FPS: Color32 = Color32::LIGHT_BLUE;
-    pub const CLIENT_FPS: Color32 = Color32::KHAKI;
+    pub const SERVER_FPS: Color32 = ACCENT;
+    pub const CLIENT_FPS: Color32 = SECONDARY;
 
     pub const INITIAL_CALCULATED_THROUGHPUT: Color32 = Color32::GRAY;
     pub const ENCODER_DECODER_LATENCY_LIMITER: Color32 = TRANSCODE;
     pub const NETWORK_LATENCY_LIMITER: Color32 = NETWORK;
-    pub const MIN_MAX_LATENCY_THROUGHPUT: Color32 = Color32::RED;
+    pub const MIN_MAX_LATENCY_THROUGHPUT: Color32 = ACCENT;
     pub const REQUESTED_BITRATE: Color32 = Color32::GREEN;
-    pub const RECORDED_THROUGHPUT: Color32 = Color32::KHAKI;
+    pub const RECORDED_THROUGHPUT: Color32 = SECONDARY;
     pub const RECORDED_BITRATE: Color32 = super::FG;
 }
 
@@ -72,7 +82,8 @@ pub fn set_theme(ctx: &Context) {
     let corner_radius = CornerRadius::same(CORNER_RADIUS);
 
     visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, FG);
+    // Dark foreground on the red accent for legibility (contrast 4.75:1 instead of 3.51:1)
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, DARKER_BG);
     visuals.widgets.active.corner_radius = corner_radius;
 
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, FG);
@@ -84,7 +95,7 @@ pub fn set_theme(ctx: &Context) {
     visuals.widgets.open.corner_radius = corner_radius;
 
     visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = Stroke::new(1.0, FG);
+    visuals.selection.stroke = Stroke::new(1.0, DARKER_BG);
 
     visuals.faint_bg_color = DARKER_BG;
 
