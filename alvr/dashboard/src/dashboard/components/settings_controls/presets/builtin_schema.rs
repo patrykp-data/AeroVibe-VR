@@ -161,6 +161,13 @@ const QUALITY_PRESETS: [QualityPreset; 4] = [
     },
 ];
 
+// Modifiers applied when a quality preset is clicked.
+//
+// IMPORTANT: the codec (`session_settings.video.preferred_codec`) is deliberately NOT set here and
+// must never be added back. A preset forcing a codec overrides the manual choice made in the
+// "Codec preset" row and crashed NVENC with "This GPU does not support H.265 encoding" on GPUs
+// without HEVC support. Presets only change resolution, framerate, bitrate, foveation and the
+// encoder quality; the codec depends on the GPU, not on the quality level.
 fn quality_modifiers(
     resolution_width: &str,
     framerate: u32,
@@ -746,4 +753,115 @@ pub fn eye_face_tracking_schema() -> PresetSchemaNode {
         default_option_display_name: "Disabled".into(),
         gui: ChoiceControlType::ButtonGroup,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target_paths(modifiers: &[PresetModifier]) -> Vec<&str> {
+        modifiers
+            .iter()
+            .map(|modifier| modifier.target_path.as_str())
+            .collect()
+    }
+
+    fn constant_bitrate(modifiers: &[PresetModifier]) -> u64 {
+        modifiers
+            .iter()
+            .find_map(|modifier| {
+                if modifier.target_path.ends_with("bitrate.mode.ConstantMbps") {
+                    match &modifier.operation {
+                        PresetModifierOperation::Assign(serde_json::Value::Number(number)) => {
+                            number.as_u64()
+                        }
+                        PresetModifierOperation::Assign(_) => None,
+                    }
+                } else {
+                    None
+                }
+            })
+            .expect("every quality preset must set a constant bitrate")
+    }
+
+    fn quality_choice_schemas() -> [HigherOrderChoiceSchema; 2] {
+        let PresetSchemaNode::ConnectionAwareChoice(choice) = quality_preset_schema() else {
+            panic!("the quality preset must stay connection aware (Wi-Fi/USB)");
+        };
+
+        [choice.wifi, choice.usb]
+    }
+
+    // Regression test: a codec decided by a quality preset overrides the manual "Codec preset"
+    // choice and made NVENC fail with "This GPU does not support H.265 encoding".
+    #[test]
+    fn quality_presets_never_change_the_codec() {
+        for schema in quality_choice_schemas() {
+            for option in &schema.options {
+                for path in target_paths(&option.modifiers) {
+                    assert!(
+                        !path.contains("preferred_codec"),
+                        "quality preset \"{}\" must not change the codec (found \"{path}\")",
+                        option.display_name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quality_presets_set_resolution_fps_bitrate_foveation_and_encoder() {
+        // The preset is allowed to change exactly those five settings.
+        const REQUIRED_SUFFIXES: [&str; 6] = [
+            "transcoding_view_resolution.Absolute.width",
+            "emulated_headset_view_resolution.Absolute.width",
+            "preferred_fps",
+            "bitrate.mode.ConstantMbps",
+            "foveated_encoding.content.center_size.content[0]",
+            "encoder_config.nvenc.quality_preset.variant",
+        ];
+
+        for schema in quality_choice_schemas() {
+            for option in &schema.options {
+                let paths = target_paths(&option.modifiers);
+
+                for suffix in REQUIRED_SUFFIXES {
+                    assert!(
+                        paths.iter().any(|path| path.ends_with(suffix)),
+                        "quality preset \"{}\" does not set \"{suffix}\"",
+                        option.display_name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn usb_quality_presets_use_higher_bitrate_than_wifi() {
+        let [wifi, usb] = quality_choice_schemas();
+
+        let usb_bitrates: HashMap<String, u64> = usb
+            .options
+            .iter()
+            .map(|option| {
+                (
+                    option.display_name.clone(),
+                    constant_bitrate(&option.modifiers),
+                )
+            })
+            .collect();
+
+        for option in &wifi.options {
+            let wifi_bitrate = constant_bitrate(&option.modifiers);
+            let usb_bitrate = usb_bitrates
+                .get(&option.display_name)
+                .unwrap_or_else(|| panic!("preset \"{}\" is missing for USB", option.display_name));
+
+            assert!(
+                usb_bitrate > &wifi_bitrate,
+                "preset \"{}\": USB bitrate ({usb_bitrate} Mbps) should be higher than the Wi-Fi one ({wifi_bitrate} Mbps)",
+                option.display_name
+            );
+        }
+    }
 }
