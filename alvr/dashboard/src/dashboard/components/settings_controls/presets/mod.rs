@@ -12,9 +12,12 @@ use eframe::egui::Ui;
 use serde_json as json;
 
 pub enum PresetControl {
-    HigherOrderChoice(higher_order_choice::Control),
-    ConnectionAwareChoice(connection_aware::Control),
-    Slider(slider::Control),
+    HigherOrderChoice(Box<higher_order_choice::Control>),
+    // Boxed: these controls hold the whole nested schema and every preset option with its
+    // `PathValuePair`s, which made the enum variants very uneven in size (clippy
+    // `large_enum_variant`).
+    ConnectionAwareChoice(Box<connection_aware::Control>),
+    Slider(Box<slider::Control>),
     // Mirror(...)
 }
 
@@ -22,12 +25,14 @@ impl PresetControl {
     pub fn new(schema: PresetSchemaNode) -> Self {
         match schema {
             PresetSchemaNode::HigherOrderChoice(schema) => {
-                Self::HigherOrderChoice(higher_order_choice::Control::new(schema))
+                Self::HigherOrderChoice(Box::new(higher_order_choice::Control::new(schema)))
             }
             PresetSchemaNode::ConnectionAwareChoice(schema) => {
-                Self::ConnectionAwareChoice(connection_aware::Control::new(schema))
+                Self::ConnectionAwareChoice(Box::new(connection_aware::Control::new(schema)))
             }
-            PresetSchemaNode::Slider(schema) => Self::Slider(slider::Control::new(schema)),
+            PresetSchemaNode::Slider(schema) => {
+                Self::Slider(Box::new(slider::Control::new(schema)))
+            }
             PresetSchemaNode::Mirror(_) => unimplemented!(),
         }
     }

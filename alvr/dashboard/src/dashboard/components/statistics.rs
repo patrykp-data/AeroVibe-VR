@@ -184,7 +184,12 @@ impl StatisticsTab {
                         stats.total_pipeline_latency_s,
                         theme::FG,
                     );
-                    label(ui, "AeroVibe Latency", transmission_total_latency_s, theme::FG);
+                    label(
+                        ui,
+                        "AeroVibe Latency",
+                        transmission_total_latency_s,
+                        theme::FG,
+                    );
                     label(
                         ui,
                         "Client System (not AeroVibe latency)",

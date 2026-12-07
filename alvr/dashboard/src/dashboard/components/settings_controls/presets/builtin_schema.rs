@@ -203,7 +203,10 @@ fn quality_modifiers(
             "session_settings.video.preferred_fps",
             &format!("{:?}", framerate as f32),
         ),
-        string_modifier("session_settings.video.bitrate.mode.variant", "ConstantMbps"),
+        string_modifier(
+            "session_settings.video.bitrate.mode.variant",
+            "ConstantMbps",
+        ),
         num_modifier(
             "session_settings.video.bitrate.mode.ConstantMbps",
             &bitrate_mbps.to_string(),

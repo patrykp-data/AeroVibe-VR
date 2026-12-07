@@ -245,7 +245,16 @@ impl eframe::App for Dashboard {
                 .show(ui, |ui| {
                     ui.with_layout(Layout::top_down_justified(Align::Center), |ui| {
                         ui.add_space(13.0);
-                        ui.heading(RichText::new("AeroVibe VR").size(25.0).strong());
+                        // The color must be set explicitly: for strong text egui reads
+                        // `visuals.widgets.active.fg_stroke`, which the theme sets to the dark
+                        // `DARKER_BG` (needed for legibility on the red accent buttons). Without
+                        // this the sidebar title was dark-on-dark.
+                        ui.heading(
+                            RichText::new("AeroVibe VR")
+                                .size(25.0)
+                                .strong()
+                                .color(theme::ACCENT),
+                        );
                         egui::warn_if_debug_build(ui);
                     });
 

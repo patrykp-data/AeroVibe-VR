@@ -16,8 +16,8 @@ pub struct Control {
 
 impl Control {
     pub fn new(schema: SliderSchema) -> Self {
-        let target_path =
-            alvr_common::show_err(alvr_packets::parse_path(&schema.target_path)).unwrap_or_default();
+        let target_path = alvr_common::show_err(alvr_packets::parse_path(&schema.target_path))
+            .unwrap_or_default();
 
         // Note: the last path segment is used as the entry name, because the section control
         // appends the entry name to the path of the nested control. This way the nested numeric
