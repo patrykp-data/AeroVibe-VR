@@ -66,7 +66,7 @@ fn main() {
     }
 
     eframe::run_native(
-        "ALVR Launcher",
+        "AeroVibe VR Launcher",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_app_id("alvr.launcher")

@@ -39,13 +39,13 @@ impl NewVersionPopup {
 
         let result = alvr_gui_common::modal(
             context,
-            "New ALVR version available",
+            "New AeroVibe VR version available",
             Some(|ui: &mut Ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
 
                     ui.vertical(|ui| {
-                        ui.heading(format!("ALVR v{}", self.version));
+                        ui.heading(format!("AeroVibe VR v{}", self.version));
 
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;

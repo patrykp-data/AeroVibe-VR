@@ -5,7 +5,7 @@ pub fn debug_tab_ui(ui: &mut Ui) -> Option<ServerRequest> {
     let mut request = None;
 
     ui.label(
-        "Recording from ALVR using the buttons below is not suitable for capturing gameplay.
+        "Recording from AeroVibe VR using the buttons below is not suitable for capturing gameplay.
 For that, use other means of recording, for example through headset or desktop VR output.",
     );
 

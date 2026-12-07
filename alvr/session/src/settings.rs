@@ -753,7 +753,7 @@ For eye-tracked foveation, enable Headset > Face tracking > Sink > Eye-tracked f
 
     #[cfg_attr(not(target_os = "windows"), schema(flag = "hidden"))]
     #[schema(strings(
-        help = "You probably don't want to change this. Allows for changing adapter for ALVR compositor."
+        help = "You probably don't want to change this. Allows for changing adapter for AeroVibe VR compositor."
     ))]
     #[schema(flag = "steamvr-restart")]
     pub adapter_index: u32,
@@ -820,7 +820,7 @@ pub enum MicrophoneDevicesConfig {
     #[schema(strings(display_name = "VoiceMeeter VAIO3"))]
     VoiceMeeterVaio3,
     Custom {
-        #[schema(strings(help = "This device is used by ALVR to output microphone audio"))]
+        #[schema(strings(help = "This device is used by AeroVibe VR to output microphone audio"))]
         sink: CustomAudioDeviceConfig,
         #[schema(strings(help = "This device is set in SteamVR as the default microphone"))]
         source: CustomAudioDeviceConfig,
@@ -1403,12 +1403,12 @@ TCP: Slower than UDP, but more stable. Pick this if you experience video or audi
     pub client_discovery: Switch<DiscoveryConfig>,
 
     #[schema(strings(
-        help = r#"Which release type of client should ALVR look for when establishing a wired connection."#
+        help = r#"Which release type of client should AeroVibe VR look for when establishing a wired connection."#
     ))]
     pub wired_client_type: ClientFlavor,
 
     #[schema(strings(
-        help = r#"Wether ALVR should try to automatically launch the client when establishing a wired connection."#
+        help = r#"Whether AeroVibe VR should try to automatically launch the client when establishing a wired connection."#
     ))]
     pub wired_client_autolaunch: Switch<WiredClientAutoLaunchConfig>,
 
@@ -1443,7 +1443,7 @@ TCP: Slower than UDP, but more stable. Pick this if you experience video or audi
 
     #[schema(strings(
         display_name = "Allow untrusted HTTP",
-        help = "Allow cross-origin browser requests to control ALVR settings remotely."
+        help = "Allow cross-origin browser requests to control AeroVibe VR settings remotely."
     ))]
     pub allow_untrusted_http: bool,
 
@@ -1451,7 +1451,7 @@ TCP: Slower than UDP, but more stable. Pick this if you experience video or audi
     #[schema(strings(
         display_name = "Allow remote dashboard access",
         help = "Serve the dashboard on all network interfaces instead of localhost only. \
-                Anyone who can reach this machine can then control ALVR, as the web server \
+                Anyone who can reach this machine can then control AeroVibe VR, as the web server \
                 has no authentication."
     ))]
     pub allow_remote_dashboard: bool,
@@ -1522,7 +1522,7 @@ pub struct RawEventsConfig {
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
 pub struct LoggingConfig {
-    #[schema(strings(help = "Notification tips teach you how to use ALVR"))]
+    #[schema(strings(help = "Notification tips teach you how to use AeroVibe VR"))]
     pub show_notification_tip: bool,
 
     #[schema(strings(help = "This applies only to certain error or warning messages."))]
@@ -1558,7 +1558,7 @@ pub struct LoggingConfig {
 pub struct SteamvrLauncher {
     #[schema(strings(
         display_name = "Open and close SteamVR automatically",
-        help = "Launches SteamVR automatically when the ALVR dashboard is opened, and closes it when the dashboard is closed."
+        help = "Launches SteamVR automatically when the AeroVibe VR dashboard is opened, and closes it when the dashboard is closed."
     ))]
     pub open_close_steamvr_with_dashboard: bool,
 

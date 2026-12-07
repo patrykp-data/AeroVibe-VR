@@ -6,7 +6,7 @@ members = ["alvr/*"]
 [workspace.package]
 version = "21.0.0-dev17"
 edition = "2024"
-authors = ["alvr-org"]
+authors = ["AeroVibe"]
 license = "MIT"
 
 [workspace.dependencies]

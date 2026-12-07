@@ -298,7 +298,7 @@ impl eframe::App for Launcher {
         CentralPanel::default().show(ui, |ui| match &self.state {
             State::Default => {
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                    ui.label(RichText::new("ALVR Launcher").size(25.0).strong());
+                    ui.label(RichText::new("AeroVibe VR Launcher").size(25.0).strong());
                     ui.label(match &self.release_channels_info {
                         Some(data) => format!("Latest stable release: {}", data.stable[0].version),
                         None => "Fetching latest release...".into(),

@@ -30,7 +30,7 @@ pub fn maybe_wrap_vrcompositor_launcher() -> alvr_common::anyhow::Result<()> {
         Ok(exists) => {
             if !exists {
                 bail!(
-                    "SteamVR Linux files missing, aborting startup, please re-check compatibility tools for SteamVR, verify integrity of files for SteamVR and make sure you're not using Flatpak Steam with non-Flatpak ALVR."
+                    "SteamVR Linux files missing, aborting startup, please re-check compatibility tools for SteamVR, verify integrity of files for SteamVR and make sure you're not using Flatpak Steam with non-Flatpak AeroVibe VR."
                 );
             }
         }
@@ -160,7 +160,7 @@ fn linux_gpu_checks(device_infos: &[(&wgpu::Adapter, DeviceInfo)]) {
             error!(
                 "Couldn't find OpenVR or SteamVR files. \
                 Please make sure you have installed and ran SteamVR at least once. \
-                Or if you're using Flatpak Steam, make sure to use ALVR Dashboard from Flatpak ALVR. {e}"
+                Or if you're using Flatpak Steam, make sure to use AeroVibe VR Dashboard from Flatpak AeroVibe VR. {e}"
             );
             return;
         }

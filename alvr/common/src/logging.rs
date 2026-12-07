@@ -199,13 +199,13 @@ pub fn set_panic_hook() {
             Backtrace::new()
         );
 
-        log::error!("ALVR panicked: {err_str}");
+        log::error!("AeroVibe VR panicked: {err_str}");
 
         std::thread::spawn({
             let panic_str = panic_info.to_string();
             move || {
                 if let Some(callback) = POPUP_CALLBACK.get() {
-                    callback("ALVR panicked", &panic_str, LogSeverity::Error);
+                    callback("AeroVibe VR panicked", &panic_str, LogSeverity::Error);
                 }
             }
         });
@@ -217,7 +217,7 @@ pub fn show_w<W: Display + Send + 'static>(w: W) {
 
     std::thread::spawn(move || {
         if let Some(callback) = POPUP_CALLBACK.get() {
-            callback("ALVR warning", &w.to_string(), LogSeverity::Warning);
+            callback("AeroVibe VR warning", &w.to_string(), LogSeverity::Warning);
         }
     });
 }
@@ -241,7 +241,7 @@ fn show_e_block<E: Display>(e: E, blocking: bool) {
             let err_string = err_string.clone();
             move || {
                 if let Some(callback) = POPUP_CALLBACK.get() {
-                    callback("ALVR error", &err_string, LogSeverity::Error);
+                    callback("AeroVibe VR error", &err_string, LogSeverity::Error);
                 }
             }
         };

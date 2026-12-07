@@ -482,7 +482,7 @@ impl DataSources {
 
                         if !matches {
                             error!(
-                                "Server version mismatch: found {version}. Please remove all previous ALVR installations"
+                                "Server version mismatch: found {version}. Please remove all previous AeroVibe VR installations"
                             );
                         }
 
