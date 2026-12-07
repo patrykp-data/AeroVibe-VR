@@ -21,8 +21,8 @@ const DATA_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 const MIN_COLUMN_SIZE: f32 = 300.0;
 
 // Shown right next to the mode switch, so it is always clear what the current mode hides.
-const BASIC_MODE_HINT: &str = "Only the settings that matter for comfort. Foveation, encoder and network tuning are set automatically by the quality preset.";
-const ADVANCED_MODE_HINT: &str = "Full list of settings, including foveation, encoder tuning and network. Changing them can degrade the experience.";
+const BASIC_MODE_HINT: &str = "Only the settings that matter for comfort.";
+const ADVANCED_MODE_HINT: &str = "Full list of settings. Change with caution.";
 
 // Two levels of detail for the same settings. "Basic" deliberately keeps the dangerous and
 // hardware dependent parameters out of reach; they are still applied, but by the quality preset
