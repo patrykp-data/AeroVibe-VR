@@ -243,6 +243,10 @@ void Hmd::StartStreaming() {
                 "Failed to initialize CEncoder:",
                 e.what()
             );
+            // Without a working encoder the streaming pipeline cannot run. Starting the encode
+            // thread anyway crashed vrserver.exe on the first transmitted frame (the thread used
+            // to hit an uninitialized encoder session).
+            return;
         }
         m_encoder->Start();
 

@@ -18,3 +18,12 @@ pub fn kill_process(pid: u32) {
         .output()
         .ok();
 }
+
+/// Force-terminates every process with the given image name (e.g. `adb.exe`).
+pub fn kill_process_by_image_name(image_name: &str) {
+    Command::new("taskkill.exe")
+        .args(["/F", "/IM", image_name])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok();
+}

@@ -55,14 +55,25 @@ void VideoEncoderVPL::Initialize() {
 void VideoEncoderVPL::Shutdown() {
     VPL_DEBUG("shutdown");
 
-    MFXVideoENCODE_Close(m_vplSession);
-    MFXClose(m_vplSession);
+    // Shutdown() must stay safe when Initialize() failed half-way (for example when
+    // MFXCreateSession() returned -9 and no session was ever created). Releasing a null session
+    // crashed vrserver.exe.
+    if (m_vplSession) {
+        MFXVideoENCODE_Close(m_vplSession);
+        MFXClose(m_vplSession);
+        m_vplSession = nullptr;
+    }
 
-    if (m_vplBitstream.Data)
+    if (m_vplBitstream.Data) {
         free(m_vplBitstream.Data);
+        m_vplBitstream.Data = nullptr;
+        m_vplBitstream.DataLength = 0;
+    }
 
-    if (m_vplLoader)
+    if (m_vplLoader) {
         MFXUnload(m_vplLoader);
+        m_vplLoader = nullptr;
+    }
 }
 
 void VideoEncoderVPL::Transmit(

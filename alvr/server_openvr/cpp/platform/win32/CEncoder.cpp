@@ -1,5 +1,123 @@
 #include "CEncoder.h"
 
+#include <dxgi.h>
+
+namespace {
+
+enum class GpuVendor { Nvidia, Amd, Intel, Other, Unknown };
+
+const char* GpuVendorName(GpuVendor vendor) {
+    switch (vendor) {
+    case GpuVendor::Nvidia:
+        return "NVIDIA";
+    case GpuVendor::Amd:
+        return "AMD";
+    case GpuVendor::Intel:
+        return "Intel";
+    case GpuVendor::Other:
+        return "other";
+    default:
+        return "unknown";
+    }
+}
+
+GpuVendor VendorFromId(uint32_t vendorId) {
+    switch (vendorId) {
+    case 0x10DE: // NVIDIA
+        return GpuVendor::Nvidia;
+    case 0x1002: // AMD
+    case 0x1022: // AMD (legacy)
+        return GpuVendor::Amd;
+    case 0x8086: // Intel
+        return GpuVendor::Intel;
+    default:
+        return GpuVendor::Other;
+    }
+}
+
+struct GpuVendors {
+    // Vendor of the adapter the encoder renders on (the one of the D3D11 device).
+    GpuVendor rendering;
+    // Whether a dedicated NVIDIA/AMD adapter is installed in the system.
+    bool hasNvidia;
+    bool hasAmd;
+};
+
+GpuVendors DetectGpuVendors(std::shared_ptr<CD3DRender> d3dRender) {
+    GpuVendors vendors = { GpuVendor::Unknown, false, false };
+
+    ID3D11Device* device = d3dRender ? d3dRender->GetDevice() : nullptr;
+    if (device == nullptr)
+        return vendors;
+
+    ComPtr<IDXGIDevice> dxgiDevice;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice))))
+        return vendors;
+
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDevice->GetAdapter(&adapter)))
+        return vendors;
+
+    DXGI_ADAPTER_DESC adapterDesc = {};
+    if (SUCCEEDED(adapter->GetDesc(&adapterDesc)))
+        vendors.rendering = VendorFromId(adapterDesc.VendorId);
+
+    // Enumerate every adapter to know if a dedicated GPU exists in the system, even when the
+    // encoder device was created on a different (e.g. integrated) adapter.
+    ComPtr<IDXGIFactory> factory;
+    if (SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        for (UINT index = 0;; index++) {
+            ComPtr<IDXGIAdapter> systemAdapter;
+            if (factory->EnumAdapters(index, &systemAdapter) == DXGI_ERROR_NOT_FOUND)
+                break;
+
+            DXGI_ADAPTER_DESC systemDesc = {};
+            if (FAILED(systemAdapter->GetDesc(&systemDesc)))
+                continue;
+
+            switch (VendorFromId(systemDesc.VendorId)) {
+            case GpuVendor::Nvidia:
+                vendors.hasNvidia = true;
+                break;
+            case GpuVendor::Amd:
+                vendors.hasAmd = true;
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    return vendors;
+}
+
+// AeroVibe VR: the candidate encoder is kept local and only published to the caller after a
+// successful Initialize(). A half-initialized encoder left in CEncoder::m_videoEncoder used to
+// crash vrserver.exe, because Start()/Shutdown() later touched null handles (e.g. the VPL
+// session, which is null after a failed MFXCreateSession()).
+template <typename Encoder>
+bool TryInitializeEncoder(
+    const char* name,
+    std::shared_ptr<CD3DRender> d3dRender,
+    uint32_t width,
+    uint32_t height,
+    Exception& errorOut,
+    std::shared_ptr<VideoEncoder>& encoderOut
+) {
+    Debug("Try to use %s.\n", name);
+    try {
+        auto encoder = std::make_shared<Encoder>(d3dRender, width, height);
+        encoder->Initialize();
+        encoderOut = encoder;
+        return true;
+    } catch (Exception e) {
+        errorOut = e;
+        return false;
+    }
+}
+
+} // namespace
+
 CEncoder::CEncoder()
     : m_bExiting(false)
     , m_targetTimestampNs(0) {
@@ -26,52 +144,142 @@ void CEncoder::Initialize(std::shared_ptr<CD3DRender> d3dRender) {
     Exception swException;
 
     if (Settings_Instance()->m_forceSwEncoding) {
-        try {
-            Debug("Try to use VideoEncoderSW.\n");
-            m_videoEncoder
-                = std::make_shared<VideoEncoderSW>(d3dRender, encoderWidth, encoderHeight);
-            m_videoEncoder->Initialize();
+        if (TryInitializeEncoder<VideoEncoderSW>(
+                "VideoEncoderSW",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                swException,
+                m_videoEncoder
+            ))
             return;
-        } catch (Exception e) {
-            swException = e;
-        }
     }
 #endif
 
-    try {
-        Debug("Try to use VideoEncoderAMF.\n");
-        m_videoEncoder = std::make_shared<VideoEncoderAMF>(d3dRender, encoderWidth, encoderHeight);
-        m_videoEncoder->Initialize();
-        return;
-    } catch (Exception e) {
-        vceException = e;
+    const GpuVendors gpus = DetectGpuVendors(d3dRender);
+    Info(
+        "Detected rendering GPU vendor: %s (NVIDIA adapter in system: %s, AMD adapter in "
+        "system: %s).\n",
+        GpuVendorName(gpus.rendering),
+        gpus.hasNvidia ? "yes" : "no",
+        gpus.hasAmd ? "yes" : "no"
+    );
+
+    // AeroVibe VR: the Intel (VPL/MFX) encoder only works on Intel adapters. On NVIDIA/AMD
+    // machines MFXCreateSession() fails with -9, so VPL is never attempted there.
+    const bool vplAvailable
+        = gpus.rendering != GpuVendor::Nvidia && gpus.rendering != GpuVendor::Amd;
+    if (!vplAvailable) {
+        Info(
+            "Intel VPL encoder disabled: %s is the rendering GPU.\n", GpuVendorName(gpus.rendering)
+        );
     }
-    try {
-        Debug("Try to use VideoEncoderNVENC.\n");
-        m_videoEncoder
-            = std::make_shared<VideoEncoderNVENC>(d3dRender, encoderWidth, encoderHeight);
-        m_videoEncoder->Initialize();
-        return;
-    } catch (Exception e) {
-        nvencException = e;
+
+    // Dedicated hardware encoders go first and always match the rendering GPU.
+    if (gpus.rendering == GpuVendor::Nvidia) {
+        if (TryInitializeEncoder<VideoEncoderNVENC>(
+                "VideoEncoderNVENC",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                nvencException,
+                m_videoEncoder
+            ))
+            return;
+        if (TryInitializeEncoder<VideoEncoderAMF>(
+                "VideoEncoderAMF",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                vceException,
+                m_videoEncoder
+            ))
+            return;
+    } else if (gpus.rendering == GpuVendor::Amd) {
+        if (TryInitializeEncoder<VideoEncoderAMF>(
+                "VideoEncoderAMF",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                vceException,
+                m_videoEncoder
+            ))
+            return;
+        if (TryInitializeEncoder<VideoEncoderNVENC>(
+                "VideoEncoderNVENC",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                nvencException,
+                m_videoEncoder
+            ))
+            return;
+    } else if (gpus.rendering == GpuVendor::Intel) {
+        if (TryInitializeEncoder<VideoEncoderVPL>(
+                "VideoEncoderVPL",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                vplException,
+                m_videoEncoder
+            ))
+            return;
+        if (TryInitializeEncoder<VideoEncoderNVENC>(
+                "VideoEncoderNVENC",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                nvencException,
+                m_videoEncoder
+            ))
+            return;
+        if (TryInitializeEncoder<VideoEncoderAMF>(
+                "VideoEncoderAMF",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                vceException,
+                m_videoEncoder
+            ))
+            return;
+    } else {
+        // Unknown vendor: keep the legacy order, but the Intel encoder is still tried last.
+        if (TryInitializeEncoder<VideoEncoderAMF>(
+                "VideoEncoderAMF",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                vceException,
+                m_videoEncoder
+            ))
+            return;
+        if (TryInitializeEncoder<VideoEncoderNVENC>(
+                "VideoEncoderNVENC",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                nvencException,
+                m_videoEncoder
+            ))
+            return;
+        if (vplAvailable
+            && TryInitializeEncoder<VideoEncoderVPL>(
+                "VideoEncoderVPL",
+                d3dRender,
+                encoderWidth,
+                encoderHeight,
+                vplException,
+                m_videoEncoder
+            ))
+            return;
     }
-    try {
-        Debug("Try to use VideoEncoderVPL.\n");
-        m_videoEncoder = std::make_shared<VideoEncoderVPL>(d3dRender, encoderWidth, encoderHeight);
-        m_videoEncoder->Initialize();
-        return;
-    } catch (Exception e) {
-        vplException = e;
-    }
+
 #ifdef ALVR_GPL
-    try {
-        Debug("Try to use VideoEncoderSW.\n");
-        m_videoEncoder = std::make_shared<VideoEncoderSW>(d3dRender, encoderWidth, encoderHeight);
-        m_videoEncoder->Initialize();
+    if (TryInitializeEncoder<VideoEncoderSW>(
+            "VideoEncoderSW", d3dRender, encoderWidth, encoderHeight, swException, m_videoEncoder
+        ))
         return;
-    } catch (Exception e) {
-        swException = e;
-    }
+
     throw MakeException(
         "All VideoEncoder are not available. VCE: %s, NVENC: %s, VPL: %s, SW: %s",
         vceException.what(),
@@ -128,7 +336,7 @@ void CEncoder::Run() {
         if (m_bExiting)
             break;
 
-        if (m_FrameRender->GetTexture()) {
+        if (m_videoEncoder && m_FrameRender->GetTexture()) {
             m_videoEncoder->Transmit(
                 m_FrameRender->GetTexture().Get(),
                 m_presentationTime,

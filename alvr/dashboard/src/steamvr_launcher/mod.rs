@@ -25,6 +25,13 @@ use std::{
 use sysinfo::{ProcessesToUpdate, System};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const PROCESS_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(200);
+// Even after the SteamVR processes are gone, Windows needs a moment to release their ports.
+// Relaunching too early makes the new instance exit with a "port already in use" error.
+const PORT_RELEASE_DELAY: Duration = Duration::from_secs(1);
+// All the processes that keep SteamVR's ports busy. Every one of them has to be gone before
+// SteamVR may be launched again.
+const STEAMVR_PROCESS_NAMES: [&str; 3] = ["vrserver", "vrmonitor", "vrcompositor"];
 
 // On Linux, spawned processes are children of the current process.
 // We need to make sure to reap SteamVR processes spawned by us or they would not be able to be
@@ -48,33 +55,77 @@ pub fn is_steamvr_running() -> bool {
         != 0
 }
 
+// File names of the SteamVR processes that are currently alive.
+fn running_steamvr_processes() -> Vec<String> {
+    let system = System::new_all();
+
+    STEAMVR_PROCESS_NAMES
+        .iter()
+        .map(|name| afs::exec_fname(name))
+        .filter(|file_name| {
+            system
+                .processes_by_name(OsStr::new(file_name))
+                .next()
+                .is_some()
+        })
+        .collect()
+}
+
+// Polls until no leftover process is reported. Returns false if the timeout expired first.
+fn wait_until_no_processes(
+    timeout: Duration,
+    mut running_processes: impl FnMut() -> Vec<String>,
+) -> bool {
+    let start_time = Instant::now();
+
+    loop {
+        let running = running_processes();
+        if running.is_empty() {
+            return true;
+        }
+
+        if start_time.elapsed() >= timeout {
+            warn!("Processes still running after {timeout:?}: {running:?}");
+            return false;
+        }
+
+        thread::sleep(PROCESS_EXIT_POLL_INTERVAL);
+    }
+}
+
+// A leftover ADB server keeps the ADB port open and makes the next SteamVR launch fail, so it
+// is force-killed before every restart.
+pub fn kill_adb() {
+    #[cfg(windows)]
+    {
+        debug!("Killing adb.exe");
+        windows_steamvr::kill_process_by_image_name("adb.exe");
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(adb_path) = adb::get_adb_path(&crate::get_filesystem_layout()) {
+        adb::kill_server(&adb_path).ok();
+    }
+}
+
 pub fn maybe_kill_steamvr() {
     let mut system = System::new_all();
 
-    #[allow(unused_variables)]
-    for process in system.processes_by_name(OsStr::new(&afs::exec_fname("vrmonitor"))) {
-        debug!("Killing vrmonitor");
+    for name in STEAMVR_PROCESS_NAMES {
+        let file_name = afs::exec_fname(name);
 
-        #[cfg(target_os = "linux")]
-        linux_steamvr::terminate_process(process);
-        #[cfg(windows)]
-        windows_steamvr::kill_process(process.pid().as_u32());
+        system.refresh_processes(ProcessesToUpdate::All, true);
 
-        thread::sleep(Duration::from_secs(1));
-    }
+        #[allow(unused_variables)]
+        for process in system.processes_by_name(OsStr::new(&file_name)) {
+            debug!("Killing {name}");
 
-    system.refresh_processes(ProcessesToUpdate::All, true);
+            #[cfg(target_os = "linux")]
+            linux_steamvr::terminate_process(process);
 
-    #[allow(unused_variables)]
-    for process in system.processes_by_name(OsStr::new(&afs::exec_fname("vrserver"))) {
-        debug!("Killing vrserver");
-
-        #[cfg(target_os = "linux")]
-        linux_steamvr::terminate_process(process);
-        #[cfg(windows)]
-        windows_steamvr::kill_process(process.pid().as_u32());
-
-        thread::sleep(Duration::from_secs(1));
+            #[cfg(windows)]
+            windows_steamvr::kill_process(process.pid().as_u32());
+        }
     }
 }
 
@@ -221,10 +272,23 @@ impl Launcher {
         }
 
         maybe_kill_steamvr();
+
+        // Never relaunch while any of the SteamVR processes is still alive: the new instance
+        // would fail to bind the ports still held by the dying one.
+        if !wait_until_no_processes(SHUTDOWN_TIMEOUT, running_steamvr_processes) {
+            warn!("SteamVR processes are still running, the next launch might fail");
+        }
     }
 
     pub fn restart_steamvr(&self) {
+        // Always force-kill adb.exe first: a stale ADB server was a frequent cause of failed
+        // relaunches.
+        kill_adb();
         self.ensure_steamvr_shutdown();
+
+        // Give Windows one more second to release the ports of the killed processes.
+        thread::sleep(PORT_RELEASE_DELAY);
+
         self.launch_steamvr();
     }
 }
@@ -233,3 +297,53 @@ impl Launcher {
 pub static LAUNCHER: Mutex<Launcher> = Mutex::new(Launcher {
     _phantom: PhantomData,
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_until_no_processes_succeeds_after_processes_exit() {
+        let mut polls = 0;
+
+        let finished = wait_until_no_processes(SHUTDOWN_TIMEOUT, || {
+            polls += 1;
+
+            if polls < 3 {
+                vec![afs::exec_fname("vrserver")]
+            } else {
+                Vec::new()
+            }
+        });
+
+        assert!(finished);
+        assert_eq!(polls, 3, "the wait loop must stop as soon as nothing runs");
+    }
+
+    #[test]
+    fn wait_until_no_processes_times_out_while_processes_run() {
+        let started = Instant::now();
+
+        let finished = wait_until_no_processes(Duration::from_millis(50), || {
+            vec![afs::exec_fname("vrcompositor")]
+        });
+
+        assert!(!finished);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn steamvr_process_file_names_use_platform_extension() {
+        // vrserver, vrmonitor and vrcompositor all keep ports needed to relaunch SteamVR.
+        assert_eq!(
+            STEAMVR_PROCESS_NAMES
+                .iter()
+                .map(|name| afs::exec_fname(name))
+                .collect::<Vec<_>>(),
+            STEAMVR_PROCESS_NAMES
+                .iter()
+                .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
+                .collect::<Vec<_>>()
+        );
+    }
+}
