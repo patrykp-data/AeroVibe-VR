@@ -487,14 +487,12 @@ impl LobbyRenderer {
                 transform_draw(&mut pass, transform, 4);
             }
 
-            // Render HUD
+            // Render HUD: a single panel straight in front of the player. The message used to be
+            // repeated on all four sides, which wrapped the text around the user.
             pass.set_immediates(OBJECT_TYPE_CONST_OFFSET, &1_u32.to_le_bytes());
-            for i in 0..4 {
-                let transform = Mat4::from_rotation_y(FRAC_PI_2 * i as f32)
-                    * Mat4::from_translation(Vec3::new(0.0, HUD_SIDE / 2.0, -HUD_DIST))
-                    * Mat4::from_scale(Vec3::ONE * HUD_SIDE);
-                transform_draw(&mut pass, view_proj * transform, 4);
-            }
+            let transform = Mat4::from_translation(Vec3::new(0.0, HUD_SIDE / 2.0, -HUD_DIST))
+                * Mat4::from_scale(Vec3::ONE * HUD_SIDE);
+            transform_draw(&mut pass, view_proj * transform, 4);
 
             fn draw_crosshair(
                 pass: &mut RenderPass,

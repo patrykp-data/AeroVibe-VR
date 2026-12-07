@@ -8,8 +8,8 @@ use crate::{
     storage::Config,
 };
 use alvr_common::{
-    ALVR_VERSION, AnyhowToCon, ConResult, ConnectionError, ConnectionState, LifecycleState,
-    dbg_connection, debug, error, info,
+    AnyhowToCon, ConResult, ConnectionError, ConnectionState, LifecycleState, dbg_connection,
+    debug, error, info,
     parking_lot::{Condvar, Mutex, RwLock},
     wait_rwlock, warn,
 };
@@ -36,15 +36,12 @@ use crate::audio;
 #[cfg(not(target_os = "android"))]
 use alvr_audio as audio;
 
-const INITIAL_MESSAGE: &str = concat!(
-    "Searching for streamer...\n",
-    "Open AeroVibe VR on your PC then click \"Trust\"\n",
-    "next to the device entry",
-);
-const SUCCESS_CONNECT_MESSAGE: &str = "Successful connection!\nPlease wait...";
-const STREAM_STARTING_MESSAGE: &str = "The stream will begin soon\nPlease wait...";
-const SERVER_RESTART_MESSAGE: &str = "The streamer is restarting\nPlease wait...";
-const SERVER_DISCONNECTED_MESSAGE: &str = "The streamer has disconnected.";
+// Minimal HUD text: a very short status, no version/hostname/IP header.
+const INITIAL_MESSAGE: &str = "Searching for PC...\nTrust this device on the PC";
+const SUCCESS_CONNECT_MESSAGE: &str = "Connected!";
+const STREAM_STARTING_MESSAGE: &str = "Starting stream...";
+const SERVER_RESTART_MESSAGE: &str = "PC is restarting...";
+const SERVER_DISCONNECTED_MESSAGE: &str = "PC disconnected.";
 const CONNECTION_TIMEOUT_MESSAGE: &str = "Connection timeout.";
 
 const SOCKET_INIT_RETRY_INTERVAL: Duration = Duration::from_millis(500);
@@ -71,16 +68,9 @@ pub struct ConnectionContext {
 }
 
 fn set_hud_message(event_queue: &Mutex<VecDeque<ClientCoreEvent>>, message: &str) {
-    let message = format!(
-        "AeroVibe VR v{}\nhostname: {}\nIP: {}\n\n{message}",
-        *ALVR_VERSION,
-        Config::load().hostname,
-        alvr_system_info::local_ip(),
-    );
-
     event_queue
         .lock()
-        .push_back(ClientCoreEvent::UpdateHudMessage(message));
+        .push_back(ClientCoreEvent::UpdateHudMessage(message.to_owned()));
 }
 
 fn is_streaming(ctx: &ConnectionContext) -> bool {
@@ -105,8 +95,7 @@ pub fn connection_lifecycle_loop(
                 Arc::clone(&lifecycle_state),
                 Arc::clone(&event_queue),
             ) {
-                let message = format!("Connection error:\n{e}\nCheck the PC for more details");
-                set_hud_message(&event_queue, &message);
+                set_hud_message(&event_queue, "Connection error.");
                 error!("Connection error: {e}");
             }
         } else {
