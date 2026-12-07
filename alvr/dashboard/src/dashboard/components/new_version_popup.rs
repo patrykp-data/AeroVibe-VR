@@ -9,6 +9,13 @@ pub enum CloseAction {
     CloseWithRequest(ServerRequest),
 }
 
+// AeroVibe VR does not notify about new versions: the links below point at upstream ALVR releases,
+// which are not this fork, so offering them would install the wrong build. `data_sources` no longer
+// fetches the release feed at all; this flag is the second line of defence, because events may also
+// arrive over the websocket from a server process started by an older dashboard.
+// TODO: flip it back on once AeroVibe publishes its own releases and these links are updated.
+const UPDATE_POPUP_ENABLED: bool = false;
+
 pub struct NewVersionPopup {
     version: String,
     message: String,
@@ -34,6 +41,11 @@ impl NewVersionPopup {
     }
 
     pub fn ui(&self, context: &Context, shutdown_alvr_cb: impl Fn()) -> Option<CloseAction> {
+        if !UPDATE_POPUP_ENABLED {
+            // Close right away so the dashboard drops the stored popup instead of holding it.
+            return Some(CloseAction::Close);
+        }
+
         let no_remind_button =
             ModalButton::Custom("Don't remind me again for this version".to_string());
 
