@@ -307,10 +307,21 @@ impl eframe::App for Launcher {
                             .strong()
                             .color(alvr_gui_common::theme::ACCENT),
                     );
-                    ui.label(match &self.release_channels_info {
-                        Some(data) => format!("Latest stable release: {}", data.stable[0].version),
-                        None => "Fetching latest release...".into(),
-                    });
+                    ui.label(
+                        match (&self.release_channels_info, actions::RELEASE_LIST_ENABLED) {
+                            (Some(data), _) => {
+                                format!("Latest stable release: {}", data.stable[0].version)
+                            }
+                            (None, true) => "Fetching latest release...".into(),
+                            // See actions::RELEASE_LIST_ENABLED: the release list comes from the
+                            // upstream ALVR repositories, so it stays off until AeroVibe publishes
+                            // releases. Installed versions are still listed below and can be
+                            // launched, edited or deleted.
+                            (None, false) => {
+                                "Downloading new versions is disabled in AeroVibe VR".into()
+                            }
+                        },
+                    );
 
                     for installation in &self.installations {
                         let path = actions::installations_dir().join(&installation.version);

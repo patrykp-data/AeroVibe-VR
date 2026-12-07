@@ -16,6 +16,12 @@ use std::{
 
 const APK_NAME: &str = "client.apk";
 
+// The release list is fetched from the upstream ALVR GitHub repositories, so it only ever offers
+// ALVR builds and never this fork. Downloading new versions is therefore disabled until AeroVibe
+// VR publishes releases of its own; installed versions keep working because they are discovered
+// on disk and can still be launched, edited or deleted.
+pub const RELEASE_LIST_ENABLED: bool = false;
+
 pub fn installations_dir() -> PathBuf {
     data_dir().join("installations")
 }
@@ -31,17 +37,21 @@ pub fn worker(
                 .user_agent("ALVR-Launcher")
                 .build()
                 .unwrap();
-            let version_data = match fetch_all_releases(&req_client).await {
-                Ok(data) => data,
-                Err(e) => {
-                    eprintln!("Error fetching version data: {e}");
-                    return;
-                }
-            };
+            // See RELEASE_LIST_ENABLED: when the list is off nothing is fetched at startup, so the
+            // UI can never offer an ALVR release that is not this fork.
+            if RELEASE_LIST_ENABLED {
+                let version_data = match fetch_all_releases(&req_client).await {
+                    Ok(data) => data,
+                    Err(e) => {
+                        eprintln!("Error fetching version data: {e}");
+                        return;
+                    }
+                };
 
-            worker_message_sender
-                .send(WorkerMessage::ReleaseChannelsInfo(version_data))
-                .unwrap();
+                worker_message_sender
+                    .send(WorkerMessage::ReleaseChannelsInfo(version_data))
+                    .unwrap();
+            }
 
             loop {
                 let Ok(message) = ui_message_receiver.recv() else {
