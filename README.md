@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="alvr/dashboard/resources/background.png" alt="AeroVibe VR Logo" width="600">
+  <img src="logo.png" alt="AeroVibe VR Logo" width="600">
 </p>
 
 <h1 align="center">AeroVibe VR</h1>
