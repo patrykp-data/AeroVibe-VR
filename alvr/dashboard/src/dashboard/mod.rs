@@ -16,10 +16,17 @@ use alvr_gui_common::theme;
 use alvr_packets::{ClientConnectionsAction, PathValuePair};
 use alvr_session::SessionConfig;
 use eframe::egui::{
-    self, Align, CentralPanel, Direction, Frame, Layout, Margin, Panel, RichText, Ui,
+    self, Align, CentralPanel, Color32, CornerRadius, Direction, Frame, Layout, Margin, Panel,
+    Rect, RichText, TextureHandle, TextureOptions, Ui, pos2,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+// AeroVibe release version, shown in the window title and in the About tab. Kept separate from
+// `ALVR_VERSION` on purpose: that one is the upstream ALVR version and doubles as the streaming
+// protocol ID (it is hashed in `alvr_common::protocol_id`), so renumbering it would break
+// compatibility with the client app.
+pub const AEROVIBE_VERSION: &str = "1.0";
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum ServerRequest {
@@ -56,8 +63,24 @@ enum Tab {
     About,
 }
 
+// The background photo is compiled into the binary: the web build has no filesystem to read it
+// from, and the desktop app ships as a single executable (the same approach as the window icon).
+const BACKGROUND_PNG: &[u8] = include_bytes!("../../resources/background.png");
+
+// The photo sits under every panel, so it is dimmed with a black overlay instead of being hidden
+// behind opaque panels: roughly 45% coverage keeps it clearly visible while labels and the
+// SECTION_BG cards keep their contrast.
+const BACKGROUND_DIM_ALPHA: u8 = 115;
+
+// Everything left of the old LIGHTER_BG sidebar: a faint white wash that still reads as a separate
+// column without covering the photo.
+const SIDEBAR_VEIL_ALPHA: u8 = 22;
+
 pub struct Dashboard {
     data_sources: DataSources,
+    // Decoded once in `new` and kept alive here: `load_texture` uploads the pixels to the GPU, so
+    // drawing the background every frame is a single quad instead of a PNG decode.
+    background: Option<TextureHandle>,
     just_opened: bool,
     server_restarting: Arc<Mutex<bool>>,
     server_restarting_condvar: Arc<Condvar>,
@@ -89,6 +112,7 @@ impl Dashboard {
 
         Self {
             data_sources,
+            background: load_background_texture(&creation_context.egui_ctx),
             just_opened: true,
             server_restarting: Arc::new(Mutex::new(false)),
             server_restarting_condvar: Arc::new(Condvar::new()),
@@ -122,6 +146,25 @@ impl Dashboard {
         }
     }
 
+    // Painted before any panel is created: panels are child UIs of the same layer, so everything
+    // they draw afterwards ends up on top of the photo.
+    fn paint_background(&self, ui: &Ui) {
+        let Some(texture) = &self.background else {
+            return;
+        };
+
+        let rect = ui.max_rect();
+        let uv = background_uv(rect.size(), texture.size_vec2());
+
+        let painter = ui.painter();
+        painter.image(texture.id(), rect, uv, Color32::WHITE);
+        painter.rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_black_alpha(BACKGROUND_DIM_ALPHA),
+        );
+    }
+
     // This call may block
     fn restart_steamvr(&self, requests: &mut Vec<ServerRequest>) {
         requests.push(ServerRequest::RestartSteamvr);
@@ -149,8 +192,31 @@ impl Dashboard {
     }
 }
 
+// "Cover" scaling: the photo fills the window without being distorted, and the overflowing axis is
+// cropped by shrinking the sampled uv rectangle instead of the quad.
+fn background_uv(rect_size: egui::Vec2, image_size: egui::Vec2) -> Rect {
+    let scale = (rect_size.x / image_size.x).max(rect_size.y / image_size.y);
+
+    Rect::from_center_size(pos2(0.5, 0.5), rect_size / (image_size * scale))
+}
+
+fn load_background_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let image = image::load_from_memory(BACKGROUND_PNG).ok()?.into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+
+    Some(ctx.load_texture(
+        "dashboard_background",
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        TextureOptions::LINEAR,
+    ))
+}
+
 impl eframe::App for Dashboard {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        // Has to happen before the panels: they are drawn later in the same layer and would
+        // otherwise cover the photo with their own fills.
+        self.paint_background(ui);
+
         let mut requests = vec![];
 
         let connected_to_server = self.data_sources.server_connected();
@@ -244,36 +310,41 @@ impl eframe::App for Dashboard {
         self.notification_bar.ui(ui);
 
         if self.setup_wizard_open {
-            CentralPanel::default().show(ui, |ui| {
-                if let Some(request) = self.setup_wizard.ui(ui) {
-                    match request {
-                        SetupWizardRequest::ServerRequest(request) => {
-                            requests.push(request);
-                        }
-                        SetupWizardRequest::Close { finished } => {
-                            if finished {
-                                requests.push(ServerRequest::SetSessionValues(vec![
-                                    PathValuePair {
-                                        path: alvr_packets::parse_path(
-                                            "session_settings.extra.open_setup_wizard",
-                                        )
-                                        .unwrap(),
-                                        value: serde_json::Value::Bool(false),
-                                    },
-                                ]))
+            // Matches the main content area, so opening the wizard does not black out the photo.
+            CentralPanel::default()
+                .frame(Frame::new().inner_margin(Margin::same(20)))
+                .show(ui, |ui| {
+                    if let Some(request) = self.setup_wizard.ui(ui) {
+                        match request {
+                            SetupWizardRequest::ServerRequest(request) => {
+                                requests.push(request);
                             }
+                            SetupWizardRequest::Close { finished } => {
+                                if finished {
+                                    requests.push(ServerRequest::SetSessionValues(vec![
+                                        PathValuePair {
+                                            path: alvr_packets::parse_path(
+                                                "session_settings.extra.open_setup_wizard",
+                                            )
+                                            .unwrap(),
+                                            value: serde_json::Value::Bool(false),
+                                        },
+                                    ]))
+                                }
 
-                            self.setup_wizard_open = false;
+                                self.setup_wizard_open = false;
+                            }
                         }
                     }
-                }
-            });
+                });
         } else {
             Panel::left("side_panel")
                 .resizable(false)
                 .frame(
                     Frame::new()
-                        .fill(theme::LIGHTER_BG)
+                        // Opaque fills would hide the photo again; the wash keeps the sidebar
+                        // readable as a lighter column instead.
+                        .fill(Color32::from_white_alpha(SIDEBAR_VEIL_ALPHA))
                         .inner_margin(Margin::same(7)),
                 )
                 .exact_size(160.0)
@@ -341,8 +412,9 @@ impl eframe::App for Dashboard {
                     )
                 });
 
+            // No fill here either: the dimmed photo is the background of the content area too.
             CentralPanel::default()
-                .frame(Frame::new().inner_margin(Margin::same(20)).fill(theme::BG))
+                .frame(Frame::new().inner_margin(Margin::same(20)))
                 .show(ui, |ui| {
                     ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
                         ui.heading(RichText::new(self.tab_labels[&self.selected_tab].0).size(25.0));
@@ -421,5 +493,41 @@ impl eframe::App for Dashboard {
         {
             shutdown_alvr();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::vec2;
+
+    use super::*;
+
+    #[test]
+    fn background_uv_covers_and_crops_without_distorting() {
+        // The photo is wider than the window, so the cover crop has to happen horizontally.
+        let uv = background_uv(vec2(900.0, 600.0), vec2(1672.0, 941.0));
+
+        assert!((uv.height() - 1.0).abs() < 1e-4, "height must stay full");
+        assert!(uv.width() < 1.0, "the sides must be cropped");
+        // Sampling outside the texture would clamp and smear the border pixels.
+        assert!(uv.min.x >= 0.0 && uv.max.x <= 1.0 && uv.min.y >= 0.0 && uv.max.y <= 1.0);
+
+        // A window taller than the photo crops vertically instead.
+        let uv = background_uv(vec2(900.0, 600.0), vec2(1000.0, 1000.0));
+        assert!((uv.width() - 1.0).abs() < 1e-4);
+        assert!(uv.height() < 1.0);
+    }
+
+    #[test]
+    fn background_image_decodes() {
+        let image = image::load_from_memory(BACKGROUND_PNG)
+            .expect("the embedded background must be a valid image")
+            .into_rgba8();
+
+        assert!(image.width() > 0 && image.height() > 0);
+        assert_eq!(
+            image.as_raw().len(),
+            image.width() as usize * image.height() as usize * 4
+        );
     }
 }

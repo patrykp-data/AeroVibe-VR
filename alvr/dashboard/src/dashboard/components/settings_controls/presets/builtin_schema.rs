@@ -281,8 +281,7 @@ pub fn quality_preset_schema() -> PresetSchemaNode {
     const NAME: &str = "Quality preset";
     const HELP: &str = "A preset sets resolution, framerate, bitrate, foveation and encoder quality at once, overwriting manual values.\n\
 The codec is NOT part of the preset, because it depends on the GPU, not on the quality level - use the 'Codec preset' row instead.";
-    const WIFI_NOTICE: &str = "No USB connection detected: Wi-Fi bitrates are used (40 / 80 / 150 / 250 Mbps).\n\
-Connect the headset through the 'Wired Connection' (USB/ADB) to use the higher USB bitrates (80 / 160 / 300 / 600 Mbps).";
+    const WIFI_NOTICE: &str = "Wi-Fi mode: 40/80/150/250 Mbps. Connect via USB to unlock 2x higher bitrates (80/160/300/600 Mbps).";
     const USB_NOTICE: &str = "USB (ADB) connection detected: USB bitrates are used (80 / 160 / 300 / 600 Mbps).\n\
 Wireless bitrates are restored automatically when the headset connects over Wi-Fi.";
 
@@ -327,10 +326,7 @@ pub fn codec_preset_schema() -> PresetSchemaNode {
             ),
             (
                 "notice".into(),
-                "AV1: only for NVIDIA RTX 40xx (Ada), AMD RX 7000+ (RDNA3) or Intel ARC GPUs, and headsets with XR2 Gen 2 (Quest 3, Pico 4 Ultra).\n\
-HEVC (H.265): recommended for older GPUs - better quality than H.264 at the same bitrate.\n\
-H.264: the most compatible option, but the lowest quality at high bitrates.\n\
-H.264 encoding is currently NOT supported on Intel ARC GPUs on Windows."
+                "AV1: Requires RTX 40xx / RX 7000+ / Intel ARC & Quest 3/Pico 4 Ultra. HEVC: Best for older GPUs. H.264: Most compatible (lowest quality). Note: H.264 doesn't work on Intel ARC."
                     .into(),
             ),
         ]

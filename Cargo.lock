@@ -303,6 +303,7 @@ dependencies = [
  "eframe",
  "env_logger",
  "ico",
+ "image",
  "nvml-wrapper",
  "pollster 1.0.1",
  "rand 0.10.1",

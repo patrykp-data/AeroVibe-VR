@@ -21,7 +21,7 @@ use data_sources::DataSources;
 use data_sources_wasm::DataSources;
 
 use alvr_filesystem as afs;
-use dashboard::Dashboard;
+use dashboard::{AEROVIBE_VERSION, Dashboard};
 
 fn get_filesystem_layout() -> afs::Layout {
     afs::filesystem_layout_from_dashboard_exe(&std::env::current_exe().unwrap()).unwrap()
@@ -29,7 +29,6 @@ fn get_filesystem_layout() -> afs::Layout {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    use alvr_common::ALVR_VERSION;
     use alvr_common::info;
     use alvr_filesystem as afs;
     use eframe::{
@@ -85,7 +84,7 @@ fn main() {
     }
 
     eframe::run_native(
-        &format!("AeroVibe VR Dashboard (streamer v{})", *ALVR_VERSION),
+        &format!("AeroVibe VR Dashboard (v{})", AEROVIBE_VERSION),
         NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_app_id("alvr.dashboard")

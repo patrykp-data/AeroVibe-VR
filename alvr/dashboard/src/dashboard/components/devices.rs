@@ -207,7 +207,10 @@ fn action_card(ui: &mut Ui, title: &str, description: &str, button_label: &str) 
             .inner_margin(Margin::same(20))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(title).size(18.0).strong());
+                    // Explicit color: `strong()` resolves to `widgets.active.fg_stroke`, which the
+                    // theme sets to the dark DARKER_BG (for legibility on the accent buttons). On
+                    // the SECTION_BG card that made the title dark-on-dark.
+                    ui.label(RichText::new(title).size(18.0).strong().color(theme::FG));
                     ui.add_space(theme::FRAME_TEXT_SPACING);
                     ui.label(RichText::new(description).size(13.0).color(Color32::GRAY));
                     ui.add_space(theme::FRAME_PADDING + theme::FRAME_TEXT_SPACING);
