@@ -23,6 +23,13 @@ The primary goal of this fork is to provide the robust streaming performance of 
 * **Hardware-Aware Encoding:** The application detects your GPU (NVIDIA, AMD, Intel) and prioritizes the correct hardware encoder (NVENC, AMF, or VPL) to prevent initialization crashes on systems with mixed graphics hardware.
 * **Custom UI and Branding:** A completely redesigned dashboard with a custom dark theme, new icons, and adaptive launcher icons for the Quest 3.
 
+## Screenshots
+
+| Devices | Basic Settings |
+| :---: | :---: |
+| ![Devices Tab](Devices.PNG) | ![Basic Settings](BasicSettings.PNG) |
+
+
 ## Installation
 
 AeroVibe consists of two parts: the Streamer for your PC and the Client for your Quest headset. 
