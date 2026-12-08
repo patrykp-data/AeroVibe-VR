@@ -50,13 +50,19 @@ AeroVibe consists of two parts: the Streamer for your PC and the Client for your
 2. The easiest way to do this is using a free PC tool like **SideQuest**. Connect your headset via USB, drag the `.apk` file into SideQuest, and click install.
 3. Alternatively, if you are familiar with the command line, you can use `adb install AeroVibeVR_client_android.apk`.
 
-## First Time Setup (Important)
+### First Time Setup (Important)
 
-When you launch the app on your headset for the first time, it will display `Searching for PC...`. 
+To ensure a smooth connection, please follow these steps in order for your first time:
 
-On your PC, go to the **Devices** tab in the Dashboard. Your headset will appear under the **"New Wireless Devices"** list. You must click the **"Trust"** button next to your device name to establish the connection. 
+1. **Launch AeroVibe Dashboard** on your PC.
+2. **Register the driver:** Go to the **Devices** tab and click the **"Register driver"** button (you only need to do this once). 
+3. **Choose your connection:** While still in the **Devices** tab, you can toggle **"Wired Connection"** if you plan to use a USB cable.
+4. **Adjust your settings:** Go to the **Settings** tab and configure your preferred quality presets, bitrate, and codec.
+5. **Launch SteamVR:** Click the **"Launch SteamVR"** button in the bottom left corner of the AeroVibe Dashboard (or open it via Steam).
+6. **Connect your headset:** Put on your headset and launch the AeroVibe app. It will display `Searching for PC...`.
+7. **Trust your device:** On your PC, look at the **Devices** tab again. Your headset will appear under the **"New Wireless Devices"** list. Click the **"Trust"** button next to your device name.
 
-*(Note: I am aware that this step can be confusing for first-time users. A native on-screen prompt will be added in a future update).*
+*(Note: I am aware that this setup process can be confusing for first-time users. A native on-screen prompt will be added in a future update).*
 
 ## License and Credits
 
