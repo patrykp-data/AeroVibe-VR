@@ -67,6 +67,21 @@ enum Tab {
 // from, and the desktop app ships as a single executable (the same approach as the window icon).
 const BACKGROUND_PNG: &[u8] = include_bytes!("../../resources/background.png");
 
+// The "AeroVibe VR" wordmark for the top of the sidebar, embedded the same way. It replaces the
+// RichText heading that used to sit there, so the accent colour now comes from the PNG itself.
+const LOGO_PNG: &[u8] = include_bytes!("../../resources/AeroVibe_Text.png");
+
+// Drawn width of the wordmark. The sidebar is 160 px wide with 7 px margins, so 132 px leaves a
+// small gap on both sides and keeps the logo centred in the column. The PNG has ~7% transparent
+// padding on each side, which is why the visible glyphs end up slightly narrower than this.
+const LOGO_WIDTH: f32 = 132.0;
+
+// Twice the drawn width. The source PNG is 2172 px wide, and pointing the GPU sampler straight at
+// it while drawing a 132 px quad makes bilinear filtering read only four texels per pixel (thin
+// strokes get dropped or doubled). Downscaling once at startup, with a proper filter, keeps the
+// wordmark crisp without costing anything per frame.
+const LOGO_TEXTURE_WIDTH: u32 = 264;
+
 // The photo sits under every panel, so it is dimmed with a black overlay instead of being hidden
 // behind opaque panels: roughly 45% coverage keeps it clearly visible while labels and the
 // SECTION_BG cards keep their contrast.
@@ -81,6 +96,8 @@ pub struct Dashboard {
     // Decoded once in `new` and kept alive here: `load_texture` uploads the pixels to the GPU, so
     // drawing the background every frame is a single quad instead of a PNG decode.
     background: Option<TextureHandle>,
+    // Same idea for the sidebar wordmark. `None` only if the embedded PNG fails to decode.
+    logo: Option<TextureHandle>,
     just_opened: bool,
     server_restarting: Arc<Mutex<bool>>,
     server_restarting_condvar: Arc<Condvar>,
@@ -113,6 +130,7 @@ impl Dashboard {
         Self {
             data_sources,
             background: load_background_texture(&creation_context.egui_ctx),
+            logo: load_logo_texture(&creation_context.egui_ctx),
             just_opened: true,
             server_restarting: Arc::new(Mutex::new(false)),
             server_restarting_condvar: Arc::new(Condvar::new()),
@@ -209,6 +227,44 @@ fn load_background_texture(ctx: &egui::Context) -> Option<TextureHandle> {
         egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
         TextureOptions::LINEAR,
     ))
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let image = image::load_from_memory(LOGO_PNG).ok()?.into_rgba8();
+    let aspect_ratio = image.height() as f32 / image.width() as f32;
+    let texture_height = (LOGO_TEXTURE_WIDTH as f32 * aspect_ratio).round().max(1.0) as u32;
+
+    // Shrink the wordmark once here rather than letting the GPU sample the 2172 px wide source
+    // down to a 132 px quad: see the comment on `LOGO_TEXTURE_WIDTH`.
+    let image = image::imageops::resize(
+        &image,
+        LOGO_TEXTURE_WIDTH,
+        texture_height,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    Some(ctx.load_texture(
+        "dashboard_logo",
+        egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        ),
+        TextureOptions::LINEAR,
+    ))
+}
+
+// Pins the drawn width while keeping the aspect ratio of the (pre-scaled) texture, so the wordmark
+// can never be stretched by a change of the source image.
+fn logo_size(logo: &TextureHandle) -> egui::Vec2 {
+    let texture_size = logo.size_vec2();
+
+    let height = if texture_size.x > 0.0 {
+        LOGO_WIDTH * texture_size.y / texture_size.x
+    } else {
+        LOGO_WIDTH
+    };
+
+    egui::vec2(LOGO_WIDTH, height)
 }
 
 impl eframe::App for Dashboard {
@@ -351,16 +407,26 @@ impl eframe::App for Dashboard {
                 .show(ui, |ui| {
                     ui.with_layout(Layout::top_down_justified(Align::Center), |ui| {
                         ui.add_space(13.0);
-                        // The color must be set explicitly: for strong text egui reads
-                        // `visuals.widgets.active.fg_stroke`, which the theme sets to the dark
-                        // `DARKER_BG` (needed for legibility on the red accent buttons). Without
-                        // this the sidebar title was dark-on-dark.
-                        ui.heading(
-                            RichText::new("AeroVibe VR")
-                                .size(25.0)
-                                .strong()
-                                .color(theme::ACCENT),
-                        );
+                        // The wordmark replaced the "AeroVibe VR" RichText heading that used to sit
+                        // here: the accent colour and the typeface are part of the PNG now.
+                        if let Some(logo) = &self.logo {
+                            // `vertical_centered` because the surrounding layout justifies its
+                            // children to the full sidebar width, which would left-align the image.
+                            ui.vertical_centered(|ui| {
+                                ui.add(egui::Image::new(logo).fit_to_exact_size(logo_size(logo)));
+                            });
+                        } else {
+                            // Only reached if the embedded PNG cannot be decoded: keep a usable
+                            // header instead of an empty panel. The color must be set explicitly,
+                            // otherwise strong text uses the dark `DARKER_BG` from
+                            // `visuals.widgets.active.fg_stroke`.
+                            ui.heading(
+                                RichText::new("AeroVibe VR")
+                                    .size(25.0)
+                                    .strong()
+                                    .color(theme::ACCENT),
+                            );
+                        }
                         egui::warn_if_debug_build(ui);
                     });
 
