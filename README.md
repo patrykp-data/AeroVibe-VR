@@ -5,14 +5,16 @@
 <h1 align="center">AeroVibe VR</h1>
 
 <p align="center">
-  <strong>A lightweight, user-friendly PCVR streaming application for Meta Quest.</strong>
+  <strong>A lightweight, user-friendly PCVR streaming application.</strong>
 </p>
 
 ## About
 
-**AeroVibe VR** is an open-source PCVR streaming application for Meta Quest, built as a fork of the excellent [ALVR](https://github.com/alvr-org/ALVR) project. 
+**AeroVibe VR** is an open-source PCVR streaming application, built as a fork of the excellent [ALVR](https://github.com/alvr-org/ALVR) project. 
 
 The primary goal of this fork is to provide the robust streaming performance of ALVR, but with the simplicity and user-friendliness of Virtual Desktop. This project is solo-developed and focuses on stripping away complex, developer-oriented menus to give you a seamless, plug-and-play VR experience.
+
+**Compatibility Note:** AeroVibe is primarily developed and tested for **Meta Quest** headsets. However, since it is based on ALVR, it may also work on other OpenXR-compatible headsets (such as Pico or Vive). I haven't had the opportunity to test it on other devices yet, so your mileage may vary.
 
 ## Features
 
@@ -25,39 +27,33 @@ The primary goal of this fork is to provide the robust streaming performance of 
 
 ## Screenshots
 
-| Devices | Basic Settings |
-| :---: | :---: |
-| ![Devices Tab](Devices.PNG) | ![Basic Settings](BasicSettings.PNG) |
+### Devices Tab
+![Devices Tab](assets/Devices.PNG)
 
+### Basic Settings
+![Basic Settings](assets/BasicSettings.PNG)
 
 ## Installation
 
-AeroVibe consists of two parts: the Streamer for your PC and the Client for your Quest headset. 
+AeroVibe consists of two parts: the Streamer for your PC and the Client for your headset. 
 
 1. Go to the [Releases](https://github.com/patrykp-data/AeroVibe-VR/releases) page.
-2. Download the latest **PC Streamer (`.zip`)** and **Quest Client (`.apk`)**.
+2. Download the latest **PC Streamer (`.zip`)** and **Client (`.apk`)**.
 
 ### PC Streamer (Windows)
 1. Extract the downloaded `.zip` file into a new folder on your PC. 
 2. Run `ALVR Dashboard.exe`. 
 *(Note: Do not run the executable directly from inside the zip archive).*
 
-### Quest Client (Android)
+### Client (Android)
 1. Because AeroVibe is not yet available on the Meta Horizon Store, you must install the `.apk` file via **sideloading**.
-2. The easiest way to do this is using a free PC tool like **SideQuest**. Connect your Quest via USB, drag the `.apk` file into SideQuest, and click install.
+2. The easiest way to do this is using a free PC tool like **SideQuest**. Connect your headset via USB, drag the `.apk` file into SideQuest, and click install.
 3. Alternatively, if you are familiar with the command line, you can use `adb install alvr_client_android.apk`.
 
-## Building from Source
+## License and Credits
 
-If you are a developer and want to build AeroVibe yourself, you will need the Rust toolchain and Android Studio (with NDK).
+This project is licensed under the **MIT License**. 
 
-```bash
-# Clone the repository
-git clone https://github.com/patrykp-data/AeroVibe-VR.git
-cd AeroVibe-VR
+AeroVibe VR would not exist without the incredible work of the original ALVR developers. We deeply thank the ALVR team and the open-source community for providing such a solid foundation.
 
-# Build the PC Streamer
-cargo xtask build-streamer --release
-
-# Build the Quest Client
-cargo xtask build-client --release
+*This is an unofficial, personal fork and is not affiliated with or endorsed by the ALVR project or Meta.*
