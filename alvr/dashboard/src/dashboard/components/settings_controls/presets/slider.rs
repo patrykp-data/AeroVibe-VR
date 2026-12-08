@@ -41,7 +41,9 @@ impl Control {
                 entries: vec![SchemaEntry {
                     name: leaf_name.clone(),
                     strings,
-                    flags: ["real-time".into()].into_iter().collect(),
+                    // The only slider preset is the bitrate, which is an image setting: it is
+                    // applied by restarting SteamVR like the rest of the `video` section.
+                    flags: ["steamvr-restart".into()].into_iter().collect(),
                     content: SchemaNode::Number {
                         default: schema.default,
                         ty: NumberType::UnsignedInteger,

@@ -470,9 +470,9 @@ pub fn foveated_rendering_schema() -> PresetSchemaNode {
 }
 
 // Client-side sharpening. Unlike the server-side color correction
-// (session_settings.video.color_correction), this one runs on the headset GPU, so it applies in
-// real-time and never restarts SteamVR. Enabling it also turns on the whole post-processing pass,
-// which includes the hardware super sampling used for flicker reduction.
+// (session_settings.video.color_correction), this one runs on the headset GPU. It is still part of
+// the "no live changes" rule: the whole `video` section is applied by restarting SteamVR, so the
+// flag stays on and the row warns like every other image setting.
 pub fn sharpening_schema() -> PresetSchemaNode {
     const PREFIX: &str = "session_settings.video.clientside_post_processing";
 
@@ -482,13 +482,13 @@ pub fn sharpening_schema() -> PresetSchemaNode {
             "help".into(),
             "Improves clarity of high contrast edges and counteracts blur.\n\
 Useful when the input resolution is low compared to the headset display.\n\
-Available on Quest and Pico headsets; the change applies in real-time, without restarting SteamVR.\n\
+Available on Quest and Pico headsets; like every image setting it is applied by restarting SteamVR.\n\
 Enabling sharpening also enables the client-side post-processing pass as a whole, which includes hardware super sampling (flicker reduction)."
                 .into(),
         )]
         .into_iter()
         .collect(),
-        flags: HashSet::new(),
+        flags: ["steamvr-restart".into()].into_iter().collect(),
         options: ["Disabled", "Normal", "Quality"]
             .into_iter()
             .map(|mode| HigherOrderChoiceOption {

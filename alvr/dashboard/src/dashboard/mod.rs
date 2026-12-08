@@ -184,7 +184,11 @@ impl Dashboard {
     }
 
     // This call may block
-    fn restart_steamvr(&self, requests: &mut Vec<ServerRequest>) {
+    fn restart_steamvr(&mut self, requests: &mut Vec<ServerRequest>) {
+        // Any restart applies the settings that are waiting behind the apply button, so the tab is
+        // told about it here instead of at every call site (apply button, sidebar, server).
+        self.settings_tab.clear_pending_restart();
+
         requests.push(ServerRequest::RestartSteamvr);
 
         let mut server_restarting_lock = self.server_restarting.lock();
@@ -498,7 +502,18 @@ impl eframe::App for Dashboard {
                                 }
                             }
                             Tab::Settings => {
-                                requests.extend(self.settings_tab.ui(ui, &mut self.view_mode));
+                                let (tab_requests, restart_requested) =
+                                    self.settings_tab.ui(ui, &mut self.view_mode);
+                                requests.extend(tab_requests);
+
+                                // A setting with the `steamvr-restart` flag (the whole image
+                                // pipeline) is written to the session, but only a fresh SteamVR
+                                // reads it. Pushing it into the running stream desynced the
+                                // compositor, so the change is applied by restarting instead -
+                                // never live, and only when the user presses the apply button.
+                                if restart_requested {
+                                    self.restart_steamvr(&mut requests);
+                                }
                             }
                             #[cfg(not(target_arch = "wasm32"))]
                             Tab::Installation => {

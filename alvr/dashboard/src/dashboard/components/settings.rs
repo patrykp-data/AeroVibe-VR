@@ -5,10 +5,12 @@ use super::{
 use crate::dashboard::ServerRequest;
 use alvr_common::ConnectionState;
 use alvr_gui_common::{DisplayString, theme};
-use alvr_packets::PathValuePair;
+use alvr_packets::{PathSegment, PathValuePair};
 use alvr_session::{SessionConfig, Settings};
 use alvr_sockets::WIRED_CLIENT_HOSTNAME;
-use eframe::egui::{Align, Frame, Grid, Layout, RichText, ScrollArea, Ui};
+use eframe::egui::{
+    Align, Button, CornerRadius, Frame, Grid, Layout, RichText, ScrollArea, Stroke, Ui, vec2,
+};
 #[cfg(target_arch = "wasm32")]
 use instant::Instant;
 use serde_json as json;
@@ -23,6 +25,22 @@ const MIN_COLUMN_SIZE: f32 = 300.0;
 // Shown right next to the mode switch, so it is always clear what the current mode hides.
 const BASIC_MODE_HINT: &str = "Only the settings that matter for comfort.";
 const ADVANCED_MODE_HINT: &str = "Full list of settings. Change with caution.";
+
+// Settings carrying this schema flag cannot be applied to a running stream: the server reads them
+// once, when SteamVR starts, so a change is written to the session and SteamVR has to be restarted
+// for it to take effect. The flag is inherited by the whole subtree, which is how the entire `video`
+// section is marked.
+const STEAMVR_RESTART_FLAG: &str = "steamvr-restart";
+
+// Shown above the settings while a client is connected: a change no longer restarts SteamVR under
+// the user's feet, it waits for the button below to be pressed.
+const RESTART_NOTICE: &str =
+    "These settings are applied by restarting SteamVR. Changes are collected until you apply them.";
+
+// Shown in place of the notice once a change is waiting to be applied. Restarting SteamVR ends the
+// running game session, so it is the user who decides when that happens.
+const PENDING_RESTART_NOTICE: &str = "New settings are waiting to be applied.";
+const APPLY_RESTART_BUTTON: &str = "Apply Changes & Restart SteamVR";
 
 // Two levels of detail for the same settings. "Basic" deliberately keeps the dangerous and
 // hardware dependent parameters out of reach; they are still applied, but by the quality preset
@@ -40,6 +58,9 @@ pub enum ViewMode {
 
 struct TopLevelEntry {
     id: DisplayString,
+    // The section itself is marked with the `steamvr-restart` flag (the whole `video` tree is), so
+    // the tab has to warn even though the individual rows may not carry the flag themselves.
+    steamvr_restart: bool,
     control: SettingControl,
 }
 
@@ -62,7 +83,17 @@ pub struct SettingsTab {
     hand_tracking_interaction_preset: PresetControl,
     eye_face_tracking_preset: PresetControl,
     top_level_entries: Vec<TopLevelEntry>,
+    // Kept because the controls take ownership of the entries below: the paths they produce have to
+    // be resolved against the schema to know whether a change needs a SteamVR restart.
+    root_schema: SchemaNode,
     session_settings_json: Option<json::Value>,
+    // Whether a client is connected. Then a change needs a SteamVR restart, and the tab has to warn
+    // about it instead of applying it live.
+    client_connected: bool,
+    // Set when a value that is only read at SteamVR start was changed while a client is connected.
+    // Nothing is restarted until the user presses the apply button: a restart ends the running game
+    // session, so it must never happen by accident.
+    pending_restart: bool,
     last_update_instant: Instant,
 }
 
@@ -81,6 +112,108 @@ fn is_usb_connection(session: &SessionConfig) -> bool {
     })
 }
 
+// A client that is only handshaking already receives image settings, so any active client makes a
+// change a "restart now" change.
+fn has_active_client(session: &SessionConfig) -> bool {
+    session.client_connections.values().any(|config| {
+        matches!(
+            config.connection_state,
+            ConnectionState::Connecting | ConnectionState::Connected | ConnectionState::Streaming
+        )
+    })
+}
+
+// Resolves a session settings path against the settings schema and reports whether the target, or
+// any of its ancestors, carries the `steamvr-restart` flag. A flag on an ancestor covers everything
+// below it, which is how whole sections are marked (e.g. all of `video`).
+fn needs_steamvr_restart(node: &SchemaNode, path: &[PathSegment]) -> bool {
+    // Folding a section is UI state. It is stored in the session like any other value, but it never
+    // changes the stream, not even below a flagged section.
+    if matches!(path.last(), Some(PathSegment::Name(name)) if name == "gui_collapsed") {
+        return false;
+    }
+
+    match node {
+        SchemaNode::Section { entries, .. } => {
+            let Some(PathSegment::Name(name)) = path.first() else {
+                return false;
+            };
+
+            entries
+                .iter()
+                .find(|entry| entry.name == *name)
+                .is_some_and(|entry| {
+                    entry.flags.contains(STEAMVR_RESTART_FLAG)
+                        || needs_steamvr_restart(&entry.content, &path[1..])
+                })
+        }
+        // A choice keeps the selection in `variant` and the data of the selected variant in a field
+        // named after it.
+        SchemaNode::Choice { variants, .. } => {
+            let Some(PathSegment::Name(name)) = path.first() else {
+                return false;
+            };
+
+            variants
+                .iter()
+                .find(|variant| variant.name == *name)
+                .is_some_and(|variant| {
+                    variant.flags.contains(STEAMVR_RESTART_FLAG)
+                        || variant
+                            .content
+                            .as_ref()
+                            .is_some_and(|content| needs_steamvr_restart(content, &path[1..]))
+                })
+        }
+        // The wrappers store their own values (`enabled`, `set`, `key`, `value`, `element`) beside
+        // the editable content, which always lives below `content`. Flags on the wrapper are
+        // already checked by the section above.
+        SchemaNode::Optional { content, .. } | SchemaNode::Switch { content, .. } => {
+            named_below(path, "content").is_some_and(|rest| needs_steamvr_restart(content, rest))
+        }
+        SchemaNode::Array(elements) => match path {
+            [
+                PathSegment::Name(name),
+                PathSegment::Index(index),
+                rest @ ..,
+            ] if name == "content" => elements
+                .get(*index)
+                .is_some_and(|element| needs_steamvr_restart(element, rest)),
+            _ => false,
+        },
+        // Every element of a vector has the same schema, so the concrete index does not matter.
+        SchemaNode::Vector {
+            default_element, ..
+        } => match path {
+            [PathSegment::Name(name), PathSegment::Index(_), rest @ ..] if name == "content" => {
+                needs_steamvr_restart(default_element, rest)
+            }
+            // `element` is the template of a single entry, edited like a regular value.
+            _ => named_below(path, "element")
+                .is_some_and(|rest| needs_steamvr_restart(default_element, rest)),
+        },
+        SchemaNode::Dictionary { default_value, .. } => match path {
+            // The dashboard stores an entry as a [key, value] pair.
+            [
+                PathSegment::Name(name),
+                PathSegment::Index(_),
+                PathSegment::Index(1),
+                rest @ ..,
+            ] if name == "content" => needs_steamvr_restart(default_value, rest),
+            _ => false,
+        },
+        // Leaves, plus every node type this dashboard does not render.
+        _ => false,
+    }
+}
+
+fn named_below<'a>(path: &'a [PathSegment], name: &str) -> Option<&'a [PathSegment]> {
+    match path {
+        [PathSegment::Name(segment), rest @ ..] if segment == name => Some(rest),
+        _ => None,
+    }
+}
+
 impl SettingsTab {
     pub fn new() -> Self {
         let nesting_info = NestingInfo {
@@ -88,6 +221,9 @@ impl SettingsTab {
             indentation_level: 0,
         };
         let schema = Settings::schema(alvr_session::session_settings_default());
+        // The controls below take ownership of the entries, so the tree is kept separately for the
+        // restart-flag lookups.
+        let root_schema = schema.clone();
 
         // Top level node must be a section
         let SchemaNode::Section { entries, .. } = schema else {
@@ -105,6 +241,7 @@ impl SettingsTab {
 
                 TopLevelEntry {
                     id: DisplayString { id, display },
+                    steamvr_restart: entry.flags.contains(STEAMVR_RESTART_FLAG),
                     control: SettingControl::new(nesting_info, entry.content),
                 }
             })
@@ -130,7 +267,10 @@ impl SettingsTab {
             ),
             eye_face_tracking_preset: PresetControl::new(builtin_schema::eye_face_tracking_schema()),
             top_level_entries,
+            root_schema,
             session_settings_json: None,
+            client_connected: false,
+            pending_restart: false,
             last_update_instant: Instant::now(),
         }
     }
@@ -138,6 +278,7 @@ impl SettingsTab {
     pub fn update_session(&mut self, session: &SessionConfig) {
         let settings_json = json::to_value(&session.session_settings).unwrap();
         let usb_connection = is_usb_connection(session);
+        self.client_connected = has_active_client(session);
 
         self.quality_preset
             .update_session_settings(&settings_json, usb_connection);
@@ -169,7 +310,9 @@ impl SettingsTab {
         self.session_settings_json = Some(settings_json);
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, view_mode: &mut ViewMode) -> Vec<ServerRequest> {
+    // Returns the requests to dispatch plus whether the user just pressed the apply button, which
+    // is the only thing allowed to restart SteamVR.
+    pub fn ui(&mut self, ui: &mut Ui, view_mode: &mut ViewMode) -> (Vec<ServerRequest>, bool) {
         let mut requests = vec![];
 
         let now = Instant::now();
@@ -183,6 +326,15 @@ impl SettingsTab {
 
         let mut path_value_pairs = vec![];
 
+        // Drawn first: when a restart is pending, the button has to be the first thing on the tab,
+        // without scrolling past the settings that caused it.
+        let restart_requested = self.pending_restart_banner(ui);
+
+        // The plain notice only explains the rule; the button already says it when it is shown.
+        if !self.pending_restart {
+            Self::restart_notice(ui, self.client_connected);
+        }
+
         Self::view_mode_switch(ui, view_mode);
 
         if *view_mode == ViewMode::Basic {
@@ -191,11 +343,125 @@ impl SettingsTab {
             self.advanced_settings_ui(ui, &mut path_value_pairs);
         }
 
+        // Values without the flag (audio device, eye tracking, UI preferences) are still safe to
+        // apply live; everything that changes the stream is only read when SteamVR starts, so it is
+        // collected for the apply button instead of being forced into the running session.
+        if self.track_pending_restart(&path_value_pairs) {
+            // The banner is drawn at the top of the tab, which has already happened this frame.
+            ui.ctx().request_repaint();
+        }
+
         if !path_value_pairs.is_empty() {
             requests.push(ServerRequest::SetSessionValues(path_value_pairs));
         }
 
-        requests
+        (requests, restart_requested)
+    }
+
+    // The controls build paths from the `session_settings` root of the session file, which is this
+    // schema, so the first segment is not a schema entry and is skipped.
+    fn path_needs_steamvr_restart(&self, path: &[PathSegment]) -> bool {
+        needs_steamvr_restart(&self.root_schema, path.get(1..).unwrap_or_default())
+    }
+
+    // Marks the tab as waiting for a restart instead of restarting right away. Without a connected
+    // client there is nothing to restart: the values are already in the session and the next
+    // SteamVR start reads them. Returns true when the flag was just raised, so the caller can
+    // repaint and show the apply button.
+    fn track_pending_restart(&mut self, path_value_pairs: &[PathValuePair]) -> bool {
+        if self.pending_restart || !self.client_connected {
+            return false;
+        }
+
+        if path_value_pairs
+            .iter()
+            .any(|pair| self.path_needs_steamvr_restart(&pair.path))
+        {
+            self.pending_restart = true;
+
+            return true;
+        }
+
+        false
+    }
+
+    // Called by the dashboard whenever SteamVR is restarted, no matter who asked for it (this tab,
+    // the sidebar button or the server), because any restart applies the pending values.
+    pub fn clear_pending_restart(&mut self) {
+        self.pending_restart = false;
+    }
+
+    // The call to action. Returns true only on the frame the button was pressed, and drops the
+    // pending flag here so that a restart which fails is not retried by itself.
+    fn pending_restart_banner(&mut self, ui: &mut Ui) -> bool {
+        if !self.pending_restart {
+            return false;
+        }
+
+        let mut clicked = false;
+
+        Frame::group(ui.style())
+            .fill(theme::DARKER_BG)
+            .stroke(Stroke::new(2.0, theme::SECONDARY))
+            .inner_margin(theme::FRAME_PADDING)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    // Explicit color: `strong()` would resolve to the theme's active foreground,
+                    // which is the dark DARKER_BG used on the accent buttons.
+                    ui.label(
+                        RichText::new(PENDING_RESTART_NOTICE)
+                            .color(theme::SECONDARY)
+                            .size(14.0)
+                            .strong(),
+                    );
+                    ui.add_space(theme::FRAME_TEXT_SPACING);
+
+                    // Dark label on the accent fill, the same contrast pairing as the theme's
+                    // active widgets and the call-to-action cards on the Devices tab.
+                    let button = Button::new(
+                        RichText::new(APPLY_RESTART_BUTTON)
+                            .size(17.0)
+                            .strong()
+                            .color(theme::DARKER_BG),
+                    )
+                    .fill(theme::ACCENT)
+                    .min_size(vec2(300.0, 44.0))
+                    .corner_radius(CornerRadius::same(theme::CORNER_RADIUS));
+
+                    clicked = ui.add(button).clicked();
+                });
+            });
+
+        ui.add_space(theme::FRAME_TEXT_SPACING);
+
+        if clicked {
+            self.clear_pending_restart();
+        }
+
+        clicked
+    }
+
+    // While a client is connected, every image setting can only be applied by a SteamVR restart, so
+    // the user is told how it works before touching anything.
+    fn restart_notice(ui: &mut Ui, client_connected: bool) {
+        if !client_connected {
+            return;
+        }
+
+        Frame::group(ui.style())
+            .fill(theme::DARKER_BG)
+            .stroke(Stroke::new(1.0, theme::SECONDARY))
+            .inner_margin(theme::FRAME_PADDING)
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(RESTART_NOTICE)
+                        .color(theme::SECONDARY)
+                        .size(14.0)
+                        .strong(),
+                );
+            });
+
+        ui.add_space(theme::FRAME_TEXT_SPACING);
     }
 
     // The mode switch sits above everything else in the tab, so the active mode is always visible
@@ -285,11 +551,23 @@ impl SettingsTab {
                             RichText::new("Presets").raised().size(15.0),
                         );
                         for entry in &mut self.top_level_entries {
-                            ui.selectable_value(
+                            // The sections flagged as a whole (the image pipeline) are marked here,
+                            // because their rows inherit the flag instead of carrying it.
+                            let label = if entry.steamvr_restart {
+                                format!("{} ⚠", entry.id.display)
+                            } else {
+                                entry.id.display.clone()
+                            };
+                            let response = ui.selectable_value(
                                 &mut self.selected_top_tab_id,
                                 entry.id.id.clone(),
-                                RichText::new(entry.id.display.clone()).raised().size(15.0),
+                                RichText::new(label).raised().size(15.0),
                             );
+                            if entry.steamvr_restart {
+                                response.on_hover_text_at_pointer(
+                                    "Changing a setting in this section will restart SteamVR!",
+                                );
+                            }
                         }
                     })
                 })
@@ -374,5 +652,112 @@ impl SettingsTab {
                         })
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alvr_packets::parse_path;
+
+    fn root_schema() -> SchemaNode {
+        Settings::schema(alvr_session::session_settings_default())
+    }
+
+    // Mirrors `SettingsTab::path_needs_steamvr_restart`: the controls build paths from the
+    // `session_settings` root, which is the schema itself, so the first segment is skipped.
+    fn needs_restart(path: &str) -> bool {
+        let segments = parse_path(path).unwrap();
+
+        needs_steamvr_restart(&root_schema(), &segments[1..])
+    }
+
+    #[test]
+    fn image_settings_restart_steamvr() {
+        for path in [
+            "session_settings.video.preferred_codec.variant",
+            "session_settings.video.bitrate.mode.variant",
+            "session_settings.video.bitrate.mode.ConstantMbps",
+            "session_settings.video.bitrate.history_size",
+            "session_settings.video.clientside_post_processing.enabled",
+            "session_settings.video.clientside_post_processing.content.sharpening.variant",
+            "session_settings.video.foveated_encoding.enabled",
+            "session_settings.video.foveated_encoding.content.edge_ratio.content[0]",
+            "session_settings.video.encoder_config.nvenc.quality_preset.variant",
+            "session_settings.video.transcoding_view_resolution.Absolute.width",
+            "session_settings.video.preferred_fps",
+        ] {
+            assert!(needs_restart(path), "{path} must restart SteamVR");
+        }
+    }
+
+    #[test]
+    fn other_settings_are_applied_without_a_restart() {
+        for path in [
+            "session_settings.audio.game_audio.enabled",
+            "session_settings.extra.logging.notification_level",
+        ] {
+            assert!(!needs_restart(path), "{path} must not restart SteamVR");
+        }
+    }
+
+    #[test]
+    fn folding_a_section_never_restarts_steamvr() {
+        // The fold state is stored below the flagged `video` section but only affects the layout.
+        assert!(!needs_restart(
+            "session_settings.video.encoder_config.gui_collapsed"
+        ));
+    }
+
+    fn pair(path: &str) -> PathValuePair {
+        PathValuePair {
+            path: parse_path(path).unwrap(),
+            value: json::json!(1),
+        }
+    }
+
+    #[test]
+    fn image_changes_only_ask_for_a_restart() {
+        let mut tab = SettingsTab::new();
+        tab.client_connected = true;
+
+        // Changing a value must not restart anything by itself: the button is the only trigger, so
+        // the running game session survives until the user is ready.
+        assert!(tab.track_pending_restart(&[pair("session_settings.video.preferred_fps")]));
+        assert!(tab.pending_restart);
+
+        // Only the change that raises the flag has to force a repaint to show the button.
+        assert!(
+            !tab.track_pending_restart(&[pair("session_settings.video.preferred_codec.variant")])
+        );
+
+        // Pressing the button (or any other restart) drops the flag.
+        tab.clear_pending_restart();
+        assert!(!tab.pending_restart);
+    }
+
+    #[test]
+    fn safe_changes_never_ask_for_a_restart() {
+        let mut tab = SettingsTab::new();
+        tab.client_connected = true;
+
+        // Audio and UI preferences are applied to the running stream, so they must not nag with an
+        // apply button.
+        tab.track_pending_restart(&[
+            pair("session_settings.audio.game_audio.enabled"),
+            pair("session_settings.extra.logging.notification_level"),
+        ]);
+        assert!(!tab.pending_restart);
+    }
+
+    #[test]
+    fn without_a_client_image_changes_apply_on_the_next_launch() {
+        let mut tab = SettingsTab::new();
+        tab.client_connected = false;
+
+        // Nothing is streaming, so there is no session to restart: the value is already stored and
+        // the next SteamVR start picks it up.
+        tab.track_pending_restart(&[pair("session_settings.video.preferred_fps")]);
+        assert!(!tab.pending_restart);
     }
 }

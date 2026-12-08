@@ -324,7 +324,6 @@ pub struct EncoderLatencyLimiter {
     #[schema(strings(
         help = "Allowed percentage of frame interval to allocate for video encoding"
     ))]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 0.3, max = 1.0, step = 0.01)))]
     pub max_saturation_multiplier: f32,
 }
@@ -336,7 +335,6 @@ pub struct DecoderLatencyLimiter {
         display_name = "Maximum decoder latency",
         help = "When the decoder latency goes above this threshold, the bitrate will be reduced"
     ))]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 1, max = 50)), suffix = "ms")]
     pub max_decoder_latency_ms: u64,
 
@@ -344,14 +342,12 @@ pub struct DecoderLatencyLimiter {
         display_name = "latency overstep",
         help = "Number of consecutive frames above the threshold to trigger a bitrate reduction"
     ))]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 1, max = 100)), suffix = " frames")]
     pub latency_overstep_frames: usize,
 
     #[schema(strings(
         help = "Controls how much the bitrate is reduced when the decoder latency goes above the threshold"
     ))]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 0.5, max = 1.0)))]
     pub latency_overstep_multiplier: f32,
 }
@@ -367,32 +363,26 @@ pub enum BitrateMode {
         #[schema(strings(
             help = "Percentage of network bandwidth to allocate for video transmission"
         ))]
-        #[schema(flag = "real-time")]
         #[schema(gui(slider(min = 0.5, max = 5.0, step = 0.01)))]
         saturation_multiplier: f32,
 
         #[schema(strings(display_name = "Maximum bitrate"))]
-        #[schema(flag = "real-time")]
         #[schema(gui(slider(min = 1, max = 1000, logarithmic)), suffix = "Mbps")]
         max_throughput_mbps: Switch<u64>,
 
         #[schema(strings(display_name = "Minimum bitrate"))]
-        #[schema(flag = "real-time")]
         #[schema(gui(slider(min = 1, max = 100, logarithmic)), suffix = "Mbps")]
         min_throughput_mbps: Switch<u64>,
 
         #[schema(strings(display_name = "Maximum network latency"))]
-        #[schema(flag = "real-time")]
         #[schema(gui(slider(min = 1, max = 50)), suffix = "ms")]
         max_network_latency_ms: Switch<u64>,
 
-        #[schema(flag = "real-time")]
         encoder_latency_limiter: Switch<EncoderLatencyLimiter>,
 
         #[schema(strings(
             help = "Currently there is a bug where the decoder latency keeps rising when above a certain bitrate"
         ))]
-        #[schema(flag = "real-time")]
         decoder_latency_limiter: Switch<DecoderLatencyLimiter>,
     },
 }
@@ -403,7 +393,6 @@ pub struct BitrateAdaptiveFramerateConfig {
         display_name = "FPS reset threshold multiplier",
         help = "If the framerate changes more than this factor, trigger a parameters update",
     ))]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 1.0, max = 3.0, step = 0.1)))]
     pub framerate_reset_threshold_multiplier: f32,
 }
@@ -411,13 +400,11 @@ pub struct BitrateAdaptiveFramerateConfig {
 #[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
 #[schema(collapsible)]
 pub struct BitrateConfig {
-    #[schema(flag = "real-time")]
     pub mode: BitrateMode,
 
     #[schema(strings(
         help = "Ensure that the specified bitrate value is respected regardless of the framerate"
     ))]
-    #[schema(flag = "real-time")]
     pub adapt_to_framerate: Switch<BitrateAdaptiveFramerateConfig>,
 
     #[schema(strings(help = "Controls the smoothness during calculations"))]
@@ -533,24 +520,19 @@ pub enum H264Profile {
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct RgbChromaKeyConfig {
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 0, max = 255)))]
     pub red: u8,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 0, max = 255)))]
     pub green: u8,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 0, max = 255)))]
     pub blue: u8,
 
     #[schema(strings(help = "The threshold is applied per-channel"))]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 1, max = 255)))]
     pub distance_threshold: u8,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = 0.01, max = 1.0, step = 0.01)))]
     pub feathering: f32,
 }
@@ -558,54 +540,42 @@ pub struct RgbChromaKeyConfig {
 #[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct HsvChromaKeyConfig {
     #[schema(strings(display_name = "Hue start max"), suffix = "°")]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -179.0, max = 539.0, step = 1.0)))]
     pub hue_start_max_deg: f32,
 
     #[schema(strings(display_name = "Hue start min"), suffix = "°")]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -179.0, max = 539.0, step = 1.0)))]
     pub hue_start_min_deg: f32,
 
     #[schema(strings(display_name = "Hue end min"), suffix = "°")]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -179.0, max = 539.0, step = 1.0)))]
     pub hue_end_min_deg: f32,
 
     #[schema(strings(display_name = "Hue end max"), suffix = "°")]
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -179.0, max = 539.0, step = 1.0)))]
     pub hue_end_max_deg: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub saturation_start_max: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub saturation_start_min: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub saturation_end_min: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5,step = 0.01)))]
     pub saturation_end_max: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub value_start_max: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub value_start_min: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub value_end_min: f32,
 
-    #[schema(flag = "real-time")]
     #[schema(gui(slider(min = -0.5, max = 1.5, step = 0.01)))]
     pub value_end_max: f32,
 }
@@ -618,19 +588,17 @@ pub enum PassthroughMode {
             help = "Enabling this will adapt transparency based on the brightness of each pixel.
 This is a similar effect to AR glasses."
         ))]
-        #[schema(flag = "real-time")]
         premultiplied_alpha: bool,
 
-        #[schema(flag = "real-time")]
         #[schema(gui(slider(min = 0.0, max = 1.0, step = 0.01)))]
         threshold: f32,
     },
 
     #[schema(strings(display_name = "RGB Chroma Key"))]
-    RgbChromaKey(#[schema(flag = "real-time")] RgbChromaKeyConfig),
+    RgbChromaKey(RgbChromaKeyConfig),
 
     #[schema(strings(display_name = "HSV Chroma Key"))]
-    HsvChromaKey(#[schema(flag = "real-time")] HsvChromaKeyConfig),
+    HsvChromaKey(HsvChromaKeyConfig),
 }
 
 #[repr(u8)]
@@ -682,7 +650,6 @@ pub struct UpscalingConfig {
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
 pub struct VideoConfig {
-    #[schema(flag = "real-time")]
     pub passthrough: Switch<PassthroughMode>,
 
     pub bitrate: BitrateConfig,
@@ -723,7 +690,6 @@ For eye-tracked foveation, enable Headset > Face tracking > Sink > Eye-tracked f
     #[schema(strings(
         help = r"This works only on Windows. It shouldn't be disabled except in certain circumstances when you know the VR game will not meet the target framerate."
     ))]
-    #[schema(flag = "real-time")]
     pub enforce_server_frame_pacing: bool,
 
     #[schema(flag = "steamvr-restart")]
@@ -767,7 +733,6 @@ For eye-tracked foveation, enable Headset > Face tracking > Sink > Eye-tracked f
         display_name = "Client-side post-processing",
         help = "Hardware optimized algorithms, available on Quest and Pico headsets"
     ))]
-    #[schema(flag = "real-time")]
     pub clientside_post_processing: Switch<ClientsidePostProcessingConfig>,
 
     #[schema(strings(help = "Snapdragon Game Super Resolution client-side upscaling"))]
@@ -1635,6 +1600,13 @@ It does not update in real time.")
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
 pub struct Settings {
+    // AeroVibe VR: every setting that can change the streamed image is applied by restarting
+    // SteamVR instead of being pushed into a running stream. A live change used to desync the
+    // compositor (the desktop in the headset started jumping) and needed a manual SteamVR reset.
+    // The flag is inherited by the whole subtree, which is why it is set once here instead of on
+    // every leaf: bitrate, sharpening, foveated rendering, codec and every preset live under
+    // `video`, and none of them is safe to change mid-stream.
+    #[schema(flag = "steamvr-restart")]
     pub video: VideoConfig,
     pub audio: AudioConfig,
     pub headset: HeadsetConfig,
