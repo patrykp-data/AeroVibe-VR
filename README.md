@@ -50,6 +50,14 @@ AeroVibe consists of two parts: the Streamer for your PC and the Client for your
 2. The easiest way to do this is using a free PC tool like **SideQuest**. Connect your headset via USB, drag the `.apk` file into SideQuest, and click install.
 3. Alternatively, if you are familiar with the command line, you can use `adb install AeroVibeVR_client_android.apk`.
 
+## First Time Setup (Important)
+
+When you launch the app on your headset for the first time, it will display `Searching for PC...`. 
+
+On your PC, go to the **Devices** tab in the Dashboard. Your headset will appear under the **"New Wireless Devices"** list. You must click the **"Trust"** button next to your device name to establish the connection. 
+
+*(Note: I am aware that this step can be confusing for first-time users. A native on-screen prompt will be added in a future update).*
+
 ## License and Credits
 
 This project is licensed under the **MIT License**. 
