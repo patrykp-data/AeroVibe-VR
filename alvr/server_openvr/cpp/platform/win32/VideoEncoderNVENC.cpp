@@ -15,6 +15,24 @@ VideoEncoderNVENC::VideoEncoderNVENC(std::shared_ptr<CD3DRender> pD3DRender, int
 
 VideoEncoderNVENC::~VideoEncoderNVENC() { }
 
+namespace {
+// Used in the error messages below: NVENC reports INVALID_PARAM for every rejected
+// configuration, so naming the codec that was actually requested is the only way to tell the
+// user what failed (and to avoid blaming H.265 when H.264 was selected).
+const char* CodecName(int codec) {
+    switch (codec) {
+    case ALVR_CODEC_H264:
+        return "H.264";
+    case ALVR_CODEC_HEVC:
+        return "HEVC";
+    case ALVR_CODEC_AV1:
+        return "AV1";
+    default:
+        return "unknown";
+    }
+}
+} // namespace
+
 void VideoEncoderNVENC::Initialize() {
     //
     // Initialize Encoder
@@ -61,7 +79,12 @@ void VideoEncoderNVENC::Initialize() {
     } catch (NVENCException e) {
         if (e.getErrorCode() == NV_ENC_ERR_INVALID_PARAM) {
             throw MakeException(
-                "This GPU does not support H.265 encoding. (NvEncoderCuda NV_ENC_ERR_INVALID_PARAM)"
+                "NVENC rejected the %s encoder configuration at %dx%d "
+                "(NV_ENC_ERR_INVALID_PARAM). The frame size or the NVENC preset is not supported "
+                "by this GPU: H.264 is limited to 4096 px per frame, HEVC and AV1 reach 8192 px.",
+                CodecName(m_codec),
+                m_renderWidth,
+                m_renderHeight
             );
         }
         throw MakeException("NvEnc CreateEncoder failed. Code=%d %hs", e.getErrorCode(), e.what());

@@ -26,8 +26,8 @@ use alvr_packets::{
     VideoPacketHeader,
 };
 use alvr_session::{
-    BodyTrackingSinkConfig, CodecType, ControllersEmulationMode, FrameSize, H264Profile, Settings,
-    SocketTransport, SteamvrHmdInitConfig,
+    BodyTrackingSinkConfig, CodecType, ControllersEmulationMode, FoveatedEncodingConfig, FrameSize,
+    H264Profile, Settings, SocketTransport, SteamvrHmdInitConfig,
 };
 use alvr_sockets::{
     CLIENT_PORT, HandshakeConnection, KEEPALIVE_INTERVAL, KEEPALIVE_TIMEOUT, SocketConnection,
@@ -88,6 +88,161 @@ pub fn align_foveation_center_shift(center_shift: f32, edge_size: f32, edge_rati
         (center_shift * edge_size / (edge_ratio * 2.0)).ceil() * (edge_ratio * 2.0) / edge_size;
 
     aligned.clamp(-1.0 + step, 1.0 - step)
+}
+
+// Hardware encoders cap the size of a single frame: NVIDIA NVENC and AMD AMF both stop H.264 at
+// 4096 px, while HEVC and AV1 reach 8192 px. The encoded frame holds both eyes side by side, so
+// each eye gets half of the horizontal budget. The codec always wins over the settings: a quality
+// preset may only ask for a frame size the selected codec can actually produce.
+fn codec_max_frame_size(codec: CodecType) -> UVec2 {
+    match codec {
+        CodecType::H264 => UVec2::new(4096, 4096),
+        CodecType::Hevc | CodecType::AV1 => UVec2::new(8192, 8192),
+    }
+}
+
+// Foveated encoding shrinks the frame to `center_size + (1 - center_size) / edge_ratio` of the
+// view resolution, so a large full resolution center can push the frame past what the encoder
+// accepts. This is exactly what happened with the "Ultra" quality preset on H.264 hardware: at
+// 2816 px per eye with a 0.80 center the frame grew to 4672 px, NVENC refused it with
+// NV_ENC_ERR_INVALID_PARAM, and the error was reported as "This GPU does not support H.265
+// encoding", which made it look like the preset changed the codec. Instead of sacrificing the
+// codec, the center region is compressed just enough to keep the frame inside the budget.
+fn clamp_foveation_center_size(
+    center_size: f32,
+    edge_ratio: f32,
+    resolution: f32,
+    max_encoded_resolution: u32,
+    axis: usize,
+) -> f32 {
+    if !resolution.is_finite() || resolution <= 0.0 || !edge_ratio.is_finite() || edge_ratio <= 1.0
+    {
+        return center_size;
+    }
+
+    let max_scale = max_encoded_resolution as f64 / resolution as f64;
+    let edge_scale = 1.0 - 1.0 / edge_ratio as f64;
+    let largest_fitting_center = ((max_scale - 1.0 / edge_ratio as f64) / edge_scale) as f32;
+
+    if largest_fitting_center >= center_size {
+        return center_size;
+    }
+
+    let largest_fitting_center = largest_fitting_center.max(0.0);
+
+    warn!(
+        "Foveation center size on axis {} reduced from {:.2} to {:.2} to keep the encoded frame \
+        within the {} px supported by the selected codec.",
+        axis, center_size, largest_fitting_center, max_encoded_resolution
+    );
+
+    largest_fitting_center
+}
+
+// Without foveated encoding the encoder receives the full view resolution, so a codec whose frame
+// limit is smaller than the render width cannot start at all (H.264 at 4096 px with a 2592 px wide
+// view means a 5184 px frame). Lower the view resolution instead of failing: the codec picked by
+// the user always wins.
+fn clamp_view_resolution_to_codec(resolution: UVec2, max_frame_size: UVec2) -> UVec2 {
+    let max_view_resolution = UVec2::new(max_frame_size.x / 2, max_frame_size.y);
+
+    if resolution.x <= max_view_resolution.x && resolution.y <= max_view_resolution.y {
+        return resolution;
+    }
+
+    let scale = (max_view_resolution.x as f64 / resolution.x as f64)
+        .min(max_view_resolution.y as f64 / resolution.y as f64);
+    let clamped = UVec2::new(
+        align32(resolution.x as f32 * scale as f32),
+        align32(resolution.y as f32 * scale as f32),
+    );
+
+    warn!(
+        "Foveated encoding is disabled and the selected codec cannot encode {}x{} (the frame holds \
+        both eyes, so it would be {} px wide). Using {}x{} instead. Enable foveated encoding or \
+        choose a codec with a larger frame size to keep the full resolution.",
+        resolution.x,
+        resolution.y,
+        resolution.x * 2,
+        clamped.x,
+        clamped.y
+    );
+
+    clamped
+}
+
+fn foveated_encoding_params(
+    config: &FoveatedEncodingConfig,
+    view_resolution: UVec2,
+    max_frame_size: UVec2,
+) -> AlvrFoveatedEncodingParams {
+    let mut params = AlvrFoveatedEncodingParams {
+        edge_ratio: config.edge_ratio,
+        ..Default::default()
+    };
+
+    for (axis, resolution) in view_resolution.to_array().into_iter().enumerate() {
+        let resolution = resolution as f32;
+        let max_encoded_resolution = if axis == 0 {
+            max_frame_size.x / 2
+        } else {
+            max_frame_size.y
+        };
+
+        // # Safety: `axis` comes from a two-element resolution array, and each
+        // configuration array also contains exactly two axes.
+        let (center_size, center_shift, edge_ratio) = (
+            config.center_size[axis],
+            config.center_shift[axis],
+            config.edge_ratio[axis],
+        );
+
+        let center_size = clamp_foveation_center_size(
+            center_size,
+            edge_ratio,
+            resolution,
+            max_encoded_resolution,
+            axis,
+        );
+
+        let edge_size = resolution - center_size * resolution;
+
+        // Preserve the existing C++ encoder's operation order and double intermediates.
+        let center_size = (1.0
+            - (edge_size as f64 / (edge_ratio as f64 * 2.0)).ceil() * (edge_ratio as f64 * 2.0)
+                / resolution as f64) as f32;
+        let edge_size = resolution - center_size * resolution;
+        let center_shift = align_foveation_center_shift(center_shift, edge_size, edge_ratio);
+
+        let scale = (center_size as f64 + (1.0 - center_size as f64) / edge_ratio as f64) as f32;
+        let optimized_resolution = scale * resolution;
+        let encoded_resolution = (optimized_resolution / 32.0).ceil() as u32 * 32;
+
+        if encoded_resolution > max_encoded_resolution {
+            warn!(
+                "The encoded resolution of {encoded_resolution} px on axis {axis} exceeds the \
+                {max_encoded_resolution} px supported by the selected codec. Lower the resolution \
+                or choose a codec with a larger frame size."
+            );
+        }
+
+        // # Safety: `axis` is 0 or 1; all output axis arrays and the eye array have length 2.
+        (
+            params.encoded_view_resolution[axis],
+            params.view_ratio[axis],
+            params.center_size[axis],
+            params.center_shifts[0][axis],
+            params.center_shifts[1][axis],
+        ) = (
+            encoded_resolution,
+            optimized_resolution / encoded_resolution as f32,
+            center_size,
+            center_shift,
+            center_shift,
+        );
+    }
+
+    params
 }
 
 pub fn compute_restart_settings_hash(
@@ -684,68 +839,51 @@ fn connection_pipeline(
         warn!("Chosen refresh rate not supported. Using {fps}Hz");
     }
 
-    let foveated_encoding = if let Switch::Enabled(config) =
-        &initial_settings.video.foveated_encoding
-    {
-        if streaming_caps.foveated_encoding || config.force_enable {
-            let mut params = AlvrFoveatedEncodingParams {
-                edge_ratio: config.edge_ratio,
-                ..Default::default()
-            };
-
-            for (axis, resolution) in transcoding_view_resolution
-                .to_array()
-                .into_iter()
-                .enumerate()
-            {
-                let resolution = resolution as f32;
-                // # Safety: `axis` comes from a two-element resolution array, and each
-                // configuration array also contains exactly two axes.
-                let (center_size, center_shift, edge_ratio) = (
-                    config.center_size[axis],
-                    config.center_shift[axis],
-                    config.edge_ratio[axis],
-                );
-                let edge_size = resolution - center_size * resolution;
-
-                // Preserve the existing C++ encoder's operation order and double intermediates.
-                let center_size = (1.0
-                    - (edge_size as f64 / (edge_ratio as f64 * 2.0)).ceil()
-                        * (edge_ratio as f64 * 2.0)
-                        / resolution as f64) as f32;
-                let edge_size = resolution - center_size * resolution;
-                let center_shift =
-                    align_foveation_center_shift(center_shift, edge_size, edge_ratio);
-
-                let scale =
-                    (center_size as f64 + (1.0 - center_size as f64) / edge_ratio as f64) as f32;
-                let optimized_resolution = scale * resolution;
-                let encoded_resolution = (optimized_resolution / 32.0).ceil() as u32 * 32;
-
-                // # Safety: `axis` is 0 or 1; all output axis arrays and the eye array have length 2.
-                (
-                    params.encoded_view_resolution[axis],
-                    params.view_ratio[axis],
-                    params.center_size[axis],
-                    params.center_shifts[0][axis],
-                    params.center_shifts[1][axis],
-                ) = (
-                    encoded_resolution,
-                    optimized_resolution / encoded_resolution as f32,
-                    center_size,
-                    center_shift,
-                    center_shift,
-                );
-            }
-
-            Some(params)
+    // The codec is resolved before the foveation parameters, because the encoder limits depend on
+    // it. The choice made in the "Codec preset" row (or the AV1 fallback below) is authoritative:
+    // a quality preset can only adjust the frame size requested from the encoder, never the codec.
+    let codec = if initial_settings.video.preferred_codec == CodecType::AV1 {
+        let codec = if streaming_caps.encoder_av1 {
+            CodecType::AV1
         } else {
-            warn!("Foveated encoding is not supported by the client.");
+            CodecType::Hevc
+        };
 
-            None
+        if codec != CodecType::AV1 {
+            warn!("AV1 encoding is not supported by the client.");
         }
+
+        codec
     } else {
-        None
+        initial_settings.video.preferred_codec
+    };
+
+    let max_frame_size = codec_max_frame_size(codec);
+
+    let foveated_encoding =
+        if let Switch::Enabled(config) = &initial_settings.video.foveated_encoding {
+            if streaming_caps.foveated_encoding || config.force_enable {
+                Some(foveated_encoding_params(
+                    config,
+                    transcoding_view_resolution,
+                    max_frame_size,
+                ))
+            } else {
+                warn!("Foveated encoding is not supported by the client.");
+
+                None
+            }
+        } else {
+            None
+        };
+
+    // With foveated encoding the encoder frame is smaller than the view, so only the frame
+    // resolution has to respect the codec limit (handled above). Without it the encoder receives
+    // the full view resolution, so the view resolution itself has to be clamped.
+    let transcoding_view_resolution = if foveated_encoding.is_some() {
+        transcoding_view_resolution
+    } else {
+        clamp_view_resolution_to_codec(transcoding_view_resolution, max_frame_size)
     };
 
     let encoder_profile = if initial_settings.video.encoder_config.h264_profile == H264Profile::High
@@ -788,22 +926,6 @@ fn connection_pipeline(
         .encoder_config
         .encoding_gamma
         .unwrap_or(streaming_caps.preferred_encoding_gamma);
-
-    let codec = if initial_settings.video.preferred_codec == CodecType::AV1 {
-        let codec = if streaming_caps.encoder_av1 {
-            CodecType::AV1
-        } else {
-            CodecType::Hevc
-        };
-
-        if codec != CodecType::AV1 {
-            warn!("AV1 encoding is not supported by the client.");
-        }
-
-        codec
-    } else {
-        initial_settings.video.preferred_codec
-    };
 
     #[cfg(not(target_os = "windows"))]
     let game_audio_sample_rate = 44100;
@@ -1561,4 +1683,94 @@ fn connection_pipeline(
     dbg_connection!("connection_pipeline: End");
 
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn foveation_params(
+        center_size: [f32; 2],
+        edge_ratio: [f32; 2],
+        view_resolution: UVec2,
+        codec: CodecType,
+    ) -> AlvrFoveatedEncodingParams {
+        let config = FoveatedEncodingConfig {
+            force_enable: true,
+            center_size,
+            center_shift: [0.0, 0.0],
+            edge_ratio,
+        };
+
+        foveated_encoding_params(&config, view_resolution, codec_max_frame_size(codec))
+    }
+
+    // Regression test for the "Ultra" quality preset. 2816 px per eye with a 0.80 center used to
+    // produce a 4672 px wide frame, which NVENC refuses for H.264 (4096 px is the hardware
+    // limit). The failure was reported as "This GPU does not support H.265 encoding", so the
+    // preset looked like it forced HEVC.
+    #[test]
+    fn h264_keeps_the_ultra_preset_within_4096_px() {
+        let params = foveation_params(
+            [0.80, 0.80],
+            [8.0, 8.0],
+            UVec2::new(2816, 2944),
+            CodecType::H264,
+        );
+
+        assert_eq!(params.encoded_view_resolution, [2048, 2432]);
+        assert!(params.center_size[0] < 0.80);
+    }
+
+    // The same resolution and foveation must stay untouched on codecs with a larger frame budget.
+    #[test]
+    fn hevc_keeps_the_configured_foveation() {
+        let params = foveation_params(
+            [0.80, 0.80],
+            [8.0, 8.0],
+            UVec2::new(2816, 2944),
+            CodecType::Hevc,
+        );
+
+        assert_eq!(params.encoded_view_resolution, [2336, 2432]);
+        assert!(params.center_size[0] > 0.79);
+    }
+
+    // The "High" preset already fits H.264, so it must not be touched by the clamp.
+    #[test]
+    fn h264_keeps_the_high_preset_unchanged() {
+        let params = foveation_params(
+            [0.66, 0.60],
+            [6.0, 6.0],
+            UVec2::new(2592, 2688),
+            CodecType::H264,
+        );
+
+        assert_eq!(params.encoded_view_resolution, [1856, 1792]);
+        assert!(params.center_size[0] > 0.65);
+        assert!(params.center_size[1] > 0.59);
+    }
+
+    // With foveated encoding disabled the encoder receives the full view resolution, so the view
+    // resolution has to be lowered as well, otherwise H.264 fails with the same NVENC error.
+    #[test]
+    fn h264_without_foveation_lowers_the_view_resolution() {
+        let clamped = clamp_view_resolution_to_codec(
+            UVec2::new(2816, 2944),
+            codec_max_frame_size(CodecType::H264),
+        );
+
+        // The width is aligned down to a multiple of 32, so it can end up just below the limit.
+        assert!(clamped.x <= 2048);
+        assert!(clamped.x > 1984);
+        assert!(clamped.y <= 4096);
+
+        // HEVC has twice the frame budget, so its view resolution stays untouched.
+        assert_eq!(
+            clamp_view_resolution_to_codec(
+                UVec2::new(2816, 2944),
+                codec_max_frame_size(CodecType::Hevc)
+            ),
+            UVec2::new(2816, 2944)
+        );
+    }
 }
