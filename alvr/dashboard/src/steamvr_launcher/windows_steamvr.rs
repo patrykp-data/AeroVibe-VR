@@ -1,5 +1,6 @@
 use alvr_common::debug;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -10,10 +11,10 @@ const STEAMVR_STEAM_URL: &str = "steam://run/250820";
 
 /// Asks Steam to launch SteamVR by opening the `steam://run/250820` URL.
 ///
+/// Only the fallback for a missing `vrstartup.exe`: a `steam://` launch cannot carry a port, so it
+/// always starts SteamVR on the default `27062` - the very port [`launch_vrstartup`] avoids.
 /// Returns false only when the shell could not be started at all; a URL that Steam itself refuses
-/// just shows up in Steam's own log. Going through Steam's launcher is what avoids the "Kill
-/// process?" window: Steam dials the previous SteamVR instance and handles the port handshake
-/// itself, while a direct `vrstartup.exe` start only finds the port busy.
+/// just shows up in Steam's own log.
 pub fn launch_steamvr_with_steam() -> bool {
     // The empty argument is `start`'s window title; without it a quoted URL would be taken as one.
     Command::new("cmd")
@@ -21,6 +22,56 @@ pub fn launch_steamvr_with_steam() -> bool {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
+}
+
+/// Launches SteamVR's own startup executable with an explicit port: `vrstartup.exe -port <port>`.
+///
+/// This is the main launch path because it is the only one that can carry a port. The
+/// `steam://run/250820` URL below always starts SteamVR on its default `27062`, and on Windows that
+/// port can stay taken by a socket that outlived its process - a kill frees no socket and no wait
+/// expires one. Starting SteamVR on a port of our choosing skips the blocked one entirely, so
+/// SteamVR never gets to ask "Port in use. Kill process?".
+///
+/// Returns false when SteamVR's install directory or `vrstartup.exe` cannot be found, so the caller
+/// can fall back to the `steam://` URL.
+pub fn launch_vrstartup(port: u16) -> bool {
+    let vrstartup_path = match alvr_server_io::steamvr_root_dir() {
+        Ok(root) => root.join("bin").join("win64").join("vrstartup.exe"),
+        Err(err) => {
+            debug!("Failed to find the SteamVR install directory: {err:?}");
+            return false;
+        }
+    };
+
+    if !vrstartup_path.exists() {
+        debug!(
+            "SteamVR's vrstartup.exe is missing at {}",
+            vrstartup_path.display()
+        );
+        return false;
+    }
+
+    debug!("Launching {} -port {port}", vrstartup_path.display());
+
+    match vrstartup_command(&vrstartup_path, port).spawn() {
+        Ok(_) => true,
+        Err(err) => {
+            debug!("Failed to launch {}: {err}", vrstartup_path.display());
+            false
+        }
+    }
+}
+
+/// The exact command line SteamVR is started with: the executable plus `-port <port>`.
+///
+/// Split out so the argument itself can be tested; the port flag is the whole point of launching
+/// the executable instead of the `steam://` URL.
+fn vrstartup_command(vrstartup_path: &Path, port: u16) -> Command {
+    let mut command = Command::new(vrstartup_path);
+    command
+        .args(["-port", &port.to_string()])
+        .creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 /// Force-terminates a process with PowerShell's `Stop-Process -Id <pid> -Force`.
@@ -107,85 +158,21 @@ pub fn stop_steam_service() {
     }
 }
 
-/// PIDs of the processes that own the given *local* port, read from `netstat -ano`.
-///
-/// Used to find the leftover SteamVR process that still holds port 27062: without killing it,
-/// the next launch fails and SteamVR shows its own "Kill process?" dialog.
-pub fn list_port_owner_pids(port: u16) -> Vec<u32> {
-    let output = Command::new("netstat.exe")
-        .arg("-ano")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    match output {
-        Ok(output) => parse_netstat_pids(&String::from_utf8_lossy(&output.stdout), port),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Extracts the owning PIDs of `port` from the text printed by `netstat -ano`.
-///
-/// A row looks like `TCP  0.0.0.0:27062  0.0.0.0:0  LISTENING  1234`. UDP rows have no state
-/// column, so the PID is taken from the end of the row instead of from a fixed position. Only the
-/// local address is inspected: a *foreign* endpoint that happens to use the same port number says
-/// nothing about which process holds it locally.
-pub fn parse_netstat_pids(netstat_output: &str, port: u16) -> Vec<u32> {
-    let port_suffix = format!(":{port}");
-    let mut pids = Vec::new();
-
-    for line in netstat_output.lines() {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-
-        // Proto, local address, foreign address, state, PID (state is missing for UDP, but then the
-        // PID moves one field to the left, never into the first two).
-        let Some(local_address) = fields.get(1) else {
-            continue;
-        };
-        if fields.len() < 4 || !local_address.ends_with(&port_suffix) {
-            continue;
-        }
-
-        let Ok(pid) = fields[fields.len() - 1].parse::<u32>() else {
-            continue;
-        };
-
-        if !pids.contains(&pid) {
-            pids.push(pid);
-        }
-    }
-
-    pids
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Shape of the real output, including the header and the empty lines netstat starts with.
-    const NETSTAT: &str = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n  TCP    0.0.0.0:27062          0.0.0.0:0              LISTENING       1234\r\n  TCP    127.0.0.1:27062        127.0.0.1:50123        ESTABLISHED     1234\r\n  TCP    127.0.0.1:50123        127.0.0.1:27062        ESTABLISHED     4321\r\n  UDP    0.0.0.0:27062          *:*                                    5678\r\n  TCP    [::]:27062             [::]:0                 LISTENING       9012\r\n  TCP    0.0.0.0:27063          0.0.0.0:0              LISTENING       9999\r\n";
+    use std::ffi::OsStr;
 
     #[test]
-    fn netstat_rows_name_only_the_local_port_owners() {
-        // 4321 only appears as the remote end of an established connection and 9999 listens on a
-        // neighbouring port, so neither of them owns 27062. 1234 is listed twice but returned once.
-        assert_eq!(parse_netstat_pids(NETSTAT, 27062), vec![1234, 5678, 9012]);
-    }
+    fn vrstartup_is_given_the_port_to_start_on() {
+        // `-port <port>` is what keeps SteamVR off the blocked default port. A missing or renamed
+        // flag would be silently ignored and SteamVR would be back on 27062, so the exact argument
+        // list is the part worth pinning down.
+        let command = vrstartup_command(Path::new("vrstartup.exe"), 30001);
 
-    #[test]
-    fn netstat_without_the_port_names_nobody() {
-        assert!(parse_netstat_pids(NETSTAT, 27061).is_empty());
-        // Reading garbage must never panic or invent a PID.
-        assert!(parse_netstat_pids("", 27062).is_empty());
-        assert!(parse_netstat_pids("Active Connections\r\n", 27062).is_empty());
-    }
-
-    #[test]
-    fn the_real_netstat_names_this_process_as_the_port_owner() {
-        // End-to-end check against the actual output format of this machine: it is what makes the
-        // port wait work, and the fixture above can drift from the real thing.
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        assert!(list_port_owner_pids(port).contains(&std::process::id()));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("-port"), OsStr::new("30001")]
+        );
     }
 }
