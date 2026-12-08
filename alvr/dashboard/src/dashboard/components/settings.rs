@@ -57,6 +57,8 @@ pub struct SettingsTab {
     // Client-side sharpening. It runs on the headset GPU, so unlike the server-side color
     // correction it applies in real-time, without restarting SteamVR.
     sharpening_preset: PresetControl,
+    // Basic mode version of the "Foveation preset" row, with an explicit "Off".
+    foveated_rendering_preset: PresetControl,
     hand_tracking_interaction_preset: PresetControl,
     eye_face_tracking_preset: PresetControl,
     top_level_entries: Vec<TopLevelEntry>,
@@ -120,6 +122,9 @@ impl SettingsTab {
             game_audio_preset: PresetControl::new(builtin_schema::game_audio_schema()),
             microphone_preset: PresetControl::new(builtin_schema::microphone_schema()),
             sharpening_preset: PresetControl::new(builtin_schema::sharpening_schema()),
+            foveated_rendering_preset: PresetControl::new(
+                builtin_schema::foveated_rendering_schema(),
+            ),
             hand_tracking_interaction_preset: PresetControl::new(
                 builtin_schema::hand_tracking_interaction_schema(),
             ),
@@ -153,6 +158,8 @@ impl SettingsTab {
         self.microphone_preset
             .update_session_settings(&settings_json, usb_connection);
         self.sharpening_preset
+            .update_session_settings(&settings_json, usb_connection);
+        self.foveated_rendering_preset
             .update_session_settings(&settings_json, usb_connection);
         self.hand_tracking_interaction_preset
             .update_session_settings(&settings_json, usb_connection);
@@ -255,6 +262,9 @@ impl SettingsTab {
                         ui.end_row();
 
                         path_value_pairs.extend(self.sharpening_preset.ui(ui));
+                        ui.end_row();
+
+                        path_value_pairs.extend(self.foveated_rendering_preset.ui(ui));
                         ui.end_row();
                     })
             });

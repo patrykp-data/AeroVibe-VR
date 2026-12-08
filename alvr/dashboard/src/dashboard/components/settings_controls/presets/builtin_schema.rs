@@ -30,6 +30,42 @@ fn bool_modifier(target_path: &str, value: bool) -> PresetModifier {
     }
 }
 
+const FOVEATION_PREFIX: &str = "session_settings.video.foveated_encoding";
+
+// The foveation levels are shared by the "Foveation preset" row (Advanced mode) and the
+// "Foveated Rendering" row (Basic mode), so both of them write exactly the same values.
+const FOVEATION_LEVELS: [(&str, [f32; 2], [f32; 2]); 3] = [
+    ("Light", [0.80, 0.80], [8.0, 8.0]),
+    ("Medium", [0.66, 0.60], [6.0, 6.0]),
+    ("High", [0.45, 0.40], [4.0, 5.0]),
+];
+
+// Modifiers that enable foveated encoding with the given center region and edge compression.
+fn foveation_modifiers(center_size: [f32; 2], edge_ratio: [f32; 2]) -> Vec<PresetModifier> {
+    let [center_size_x, center_size_y] = center_size;
+    let [edge_ratio_x, edge_ratio_y] = edge_ratio;
+
+    vec![
+        bool_modifier(&format!("{FOVEATION_PREFIX}.enabled"), true),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.center_size.content[0]"),
+            &center_size_x.to_string(),
+        ),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.center_size.content[1]"),
+            &center_size_y.to_string(),
+        ),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.edge_ratio.content[0]"),
+            &edge_ratio_x.to_string(),
+        ),
+        num_modifier(
+            &format!("{FOVEATION_PREFIX}.content.edge_ratio.content[1]"),
+            &edge_ratio_y.to_string(),
+        ),
+    ]
+}
+
 pub fn resolution_schema() -> PresetSchemaNode {
     PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
         name: "Resolution".into(),
@@ -112,6 +148,11 @@ pub fn framerate_schema() -> PresetSchemaNode {
 
 // One preset sets every visual parameter at once. Bitrate is picked from the list matching the
 // detected transport, so a wired connection can use the higher values.
+//
+// The codec and the encoder preset (`session_settings.video.preferred_codec` and
+// `session_settings.video.encoder_config`) are deliberately NOT part of a preset: both depend on
+// the GPU, not on the quality level, and both are picked by the user in their own rows. Nothing
+// in here may touch them.
 struct QualityPreset {
     name: &'static str,
     width: &'static str,
@@ -119,7 +160,6 @@ struct QualityPreset {
     wifi_bitrate: u32,
     usb_bitrate: u32,
     foveation: ([f32; 2], [f32; 2]),
-    encoder: (&'static str, &'static str),
 }
 
 const QUALITY_PRESETS: [QualityPreset; 4] = [
@@ -130,7 +170,6 @@ const QUALITY_PRESETS: [QualityPreset; 4] = [
         wifi_bitrate: 40,
         usb_bitrate: 80,
         foveation: ([0.45, 0.40], [4.0, 5.0]),
-        encoder: ("P1", "Speed"),
     },
     QualityPreset {
         name: "Medium",
@@ -139,7 +178,6 @@ const QUALITY_PRESETS: [QualityPreset; 4] = [
         wifi_bitrate: 80,
         usb_bitrate: 160,
         foveation: ([0.66, 0.60], [6.0, 6.0]),
-        encoder: ("P3", "Balanced"),
     },
     QualityPreset {
         name: "High",
@@ -148,7 +186,6 @@ const QUALITY_PRESETS: [QualityPreset; 4] = [
         wifi_bitrate: 150,
         usb_bitrate: 300,
         foveation: ([0.66, 0.60], [6.0, 6.0]),
-        encoder: ("P3", "Balanced"),
     },
     QualityPreset {
         name: "Ultra",
@@ -157,31 +194,28 @@ const QUALITY_PRESETS: [QualityPreset; 4] = [
         wifi_bitrate: 250,
         usb_bitrate: 600,
         foveation: ([0.80, 0.80], [8.0, 8.0]),
-        encoder: ("P5", "Quality"),
     },
 ];
 
 // Modifiers applied when a quality preset is clicked.
 //
-// IMPORTANT: the codec (`session_settings.video.preferred_codec`) is deliberately NOT set here and
-// must never be added back. A preset forcing a codec overrides the manual choice made in the
-// "Codec preset" row and crashed NVENC with "This GPU does not support H.265 encoding" on GPUs
-// without HEVC support. Presets only change resolution, framerate, bitrate, foveation and the
-// encoder quality; the codec depends on the GPU, not on the quality level.
+// IMPORTANT: the codec (`session_settings.video.preferred_codec`) and the encoder preset
+// (`session_settings.video.encoder_config`) are deliberately NOT set here and must never be added
+// back. A preset forcing a codec overrides the manual choice made in the "Codec preset" row,
+// which crashed NVENC with "This GPU does not support H.265 encoding" on GPUs without HEVC
+// support. Presets only change resolution, framerate, bitrate and foveation; the codec and the
+// encoder preset depend on the GPU, not on the quality level.
+//
+// A preset may still ask for a frame that a codec cannot encode (H.264 stops at 4096 px, HEVC and
+// AV1 at 8192 px). The server clamps the foveated frame to the negotiated codec, so the codec
+// picked in the "Codec preset" row always wins over the preset.
 fn quality_modifiers(
     resolution_width: &str,
     framerate: u32,
     bitrate_mbps: u32,
     foveation: ([f32; 2], [f32; 2]),
-    encoder_preset: (&str, &str),
 ) -> Vec<PresetModifier> {
-    const FOVEATION_PREFIX: &str = "session_settings.video.foveated_encoding";
-
-    let [center_size_x, center_size_y] = foveation.0;
-    let [edge_ratio_x, edge_ratio_y] = foveation.1;
-    let (nv_preset, amd_preset) = encoder_preset;
-
-    vec![
+    let mut modifiers = vec![
         string_modifier(
             "session_settings.video.transcoding_view_resolution.variant",
             "Absolute",
@@ -218,32 +252,11 @@ fn quality_modifiers(
             "session_settings.video.bitrate.mode.ConstantMbps",
             &bitrate_mbps.to_string(),
         ),
-        bool_modifier(&format!("{FOVEATION_PREFIX}.enabled"), true),
-        num_modifier(
-            &format!("{FOVEATION_PREFIX}.content.center_size.content[0]"),
-            &center_size_x.to_string(),
-        ),
-        num_modifier(
-            &format!("{FOVEATION_PREFIX}.content.center_size.content[1]"),
-            &center_size_y.to_string(),
-        ),
-        num_modifier(
-            &format!("{FOVEATION_PREFIX}.content.edge_ratio.content[0]"),
-            &edge_ratio_x.to_string(),
-        ),
-        num_modifier(
-            &format!("{FOVEATION_PREFIX}.content.edge_ratio.content[1]"),
-            &edge_ratio_y.to_string(),
-        ),
-        string_modifier(
-            "session_settings.video.encoder_config.nvenc.quality_preset.variant",
-            nv_preset,
-        ),
-        string_modifier(
-            "session_settings.video.encoder_config.quality_preset.variant",
-            amd_preset,
-        ),
-    ]
+    ];
+
+    modifiers.extend(foveation_modifiers(foveation.0, foveation.1));
+
+    modifiers
 }
 
 fn quality_choice_schema(
@@ -274,7 +287,6 @@ fn quality_choice_schema(
                         preset.wifi_bitrate
                     },
                     preset.foveation,
-                    preset.encoder,
                 ),
                 content: None,
             })
@@ -286,8 +298,9 @@ fn quality_choice_schema(
 
 pub fn quality_preset_schema() -> PresetSchemaNode {
     const NAME: &str = "Quality preset";
-    const HELP: &str = "A preset sets resolution, framerate, bitrate, foveation and encoder quality at once, overwriting manual values.\n\
-The codec is NOT part of the preset, because it depends on the GPU, not on the quality level - use the 'Codec preset' row instead.";
+    const HELP: &str = "A preset sets resolution, framerate, bitrate and foveation at once, overwriting manual values.\n\
+The codec and the encoder preset are NOT part of the preset, because they depend on the GPU, not on the quality level - use the 'Codec preset' and 'Encoder preset' rows instead.\n\
+When the selected codec cannot encode the frame a preset asks for (H.264: 4096 px, HEVC/AV1: 8192 px), the foveation center is reduced automatically, so the codec always wins.";
     const WIFI_NOTICE: &str = "Wi-Fi mode: 40/80/150/250 Mbps. Connect via USB to unlock 2x higher bitrates (80/160/300/600 Mbps).";
     const USB_NOTICE: &str = "USB (ADB) connection detected: USB bitrates are used (80 / 160 / 300 / 600 Mbps).\n\
 Wireless bitrates are restored automatically when the headset connects over Wi-Fi.";
@@ -397,7 +410,6 @@ pub fn encoder_preset_schema() -> PresetSchemaNode {
 }
 
 pub fn foveation_preset_schema() -> PresetSchemaNode {
-    const PREFIX: &str = "session_settings.video.foveated_encoding";
     PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
         name: "Foveation preset".into(),
         strings: [(
@@ -411,43 +423,47 @@ shutterring and high encode/decode latency!"
         .into_iter()
         .collect(),
         flags: ["steamvr-restart".into()].into_iter().collect(),
-        options: [
-            ("Light", [0.80, 0.80], [8.0, 8.0]),
-            ("Medium", [0.66, 0.60], [6.0, 6.0]),
-            ("High", [0.45, 0.40], [4.0, 5.0]),
-        ]
-        .into_iter()
-        .map(|(key, center_size, edge_ratio)| {
-            let [center_size_x, center_size_y] = center_size;
-            let [edge_ratio_x, edge_ratio_y] = edge_ratio;
-
-            HigherOrderChoiceOption {
+        options: FOVEATION_LEVELS
+            .into_iter()
+            .map(|(key, center_size, edge_ratio)| HigherOrderChoiceOption {
                 display_name: key.into(),
-                modifiers: [
-                    bool_modifier(&format!("{PREFIX}.enabled"), true),
-                    num_modifier(
-                        &format!("{PREFIX}.content.center_size.content[0]"),
-                        &center_size_x.to_string(),
-                    ),
-                    num_modifier(
-                        &format!("{PREFIX}.content.center_size.content[1]"),
-                        &center_size_y.to_string(),
-                    ),
-                    num_modifier(
-                        &format!("{PREFIX}.content.edge_ratio.content[0]"),
-                        &edge_ratio_x.to_string(),
-                    ),
-                    num_modifier(
-                        &format!("{PREFIX}.content.edge_ratio.content[1]"),
-                        &edge_ratio_y.to_string(),
-                    ),
-                ]
-                .into_iter()
-                .collect(),
+                modifiers: foveation_modifiers(center_size, edge_ratio),
                 content: None,
-            }
-        })
+            })
+            .collect(),
+        default_option_display_name: "High".into(),
+        gui: ChoiceControlType::ButtonGroup,
+    })
+}
+
+// The Basic mode row for the same setting: the three levels above plus an explicit "Off", so the
+// foveated encoding can be disabled without switching to the Advanced mode. The values written to
+// the session settings are identical to the "Foveation preset" row.
+pub fn foveated_rendering_schema() -> PresetSchemaNode {
+    PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
+        name: "Foveated Rendering".into(),
+        strings: [(
+            "help".into(),
+            "Reduces resolution at the edges of the screen to improve performance. Set to Off for the sharpest image."
+                .into(),
+        )]
+        .into_iter()
         .collect(),
+        flags: ["steamvr-restart".into()].into_iter().collect(),
+        options: std::iter::once(HigherOrderChoiceOption {
+            display_name: "Off".into(),
+            modifiers: vec![bool_modifier(&format!("{FOVEATION_PREFIX}.enabled"), false)],
+            content: None,
+        })
+        .chain(FOVEATION_LEVELS.into_iter().map(
+            |(level, center_size, edge_ratio)| HigherOrderChoiceOption {
+                display_name: level.into(),
+                modifiers: foveation_modifiers(center_size, edge_ratio),
+                content: None,
+            },
+        ))
+        .collect(),
+        // Note: same as the session settings default, so that the reset button restores it.
         default_option_display_name: "High".into(),
         gui: ChoiceControlType::ButtonGroup,
     })
@@ -809,16 +825,32 @@ mod tests {
         }
     }
 
+    // The NVENC/AMF encoder preset is a hardware dependent choice as well, so the manual
+    // "Encoder preset" row must stay authoritative too.
     #[test]
-    fn quality_presets_set_resolution_fps_bitrate_foveation_and_encoder() {
-        // The preset is allowed to change exactly those five settings.
-        const REQUIRED_SUFFIXES: [&str; 6] = [
+    fn quality_presets_never_change_the_encoder_preset() {
+        for schema in quality_choice_schemas() {
+            for option in &schema.options {
+                for path in target_paths(&option.modifiers) {
+                    assert!(
+                        !path.contains("encoder_config"),
+                        "quality preset \"{}\" must not change the encoder config (found \"{path}\")",
+                        option.display_name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quality_presets_set_resolution_fps_bitrate_and_foveation() {
+        // The preset is allowed to change exactly those four settings.
+        const REQUIRED_SUFFIXES: [&str; 5] = [
             "transcoding_view_resolution.Absolute.width",
             "emulated_headset_view_resolution.Absolute.width",
             "preferred_fps",
             "bitrate.mode.ConstantMbps",
             "foveated_encoding.content.center_size.content[0]",
-            "encoder_config.nvenc.quality_preset.variant",
         ];
 
         for schema in quality_choice_schemas() {
@@ -833,6 +865,78 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn foveated_rendering_options() -> Vec<HigherOrderChoiceOption> {
+        let PresetSchemaNode::HigherOrderChoice(schema) = foveated_rendering_schema() else {
+            panic!("the foveated rendering row must be a choice");
+        };
+
+        schema.options
+    }
+
+    #[test]
+    fn foveated_rendering_offers_off_light_medium_and_high() {
+        let options = foveated_rendering_options();
+
+        let display_names: Vec<&str> = options
+            .iter()
+            .map(|option| option.display_name.as_str())
+            .collect();
+        assert_eq!(display_names, ["Off", "Light", "Medium", "High"]);
+
+        // "Off" only disables the feature, so the levels above can be re-applied unchanged.
+        let off = &options[0];
+        assert_eq!(off.modifiers.len(), 1);
+        assert!(off.modifiers[0].target_path.ends_with(".enabled"));
+        assert!(matches!(
+            off.modifiers[0].operation,
+            PresetModifierOperation::Assign(serde_json::Value::Bool(false))
+        ));
+
+        for option in &options[1..] {
+            let paths = target_paths(&option.modifiers);
+            assert_eq!(
+                paths.len(),
+                5,
+                "\"{}\" must set all foveation values",
+                option.display_name
+            );
+            assert!(paths.iter().any(|path| path.ends_with(".enabled")));
+            assert!(
+                paths
+                    .iter()
+                    .any(|path| path.ends_with("center_size.content[0]"))
+            );
+            assert!(
+                paths
+                    .iter()
+                    .any(|path| path.ends_with("edge_ratio.content[1]"))
+            );
+        }
+    }
+
+    // The Basic mode row must write exactly the same values as the Advanced mode row, otherwise
+    // the same level would look different depending on the selected mode.
+    #[test]
+    fn foveated_rendering_levels_match_the_foveation_preset_row() {
+        let PresetSchemaNode::HigherOrderChoice(preset_row) = foveation_preset_schema() else {
+            panic!("the foveation preset row must be a choice");
+        };
+
+        let levels = &foveated_rendering_options()[1..];
+
+        assert_eq!(levels.len(), preset_row.options.len());
+
+        for (level, preset_level) in levels.iter().zip(&preset_row.options) {
+            assert_eq!(level.display_name, preset_level.display_name);
+            assert_eq!(
+                serde_json::to_value(&level.modifiers).unwrap(),
+                serde_json::to_value(&preset_level.modifiers).unwrap(),
+                "level \"{}\" must write the same values as the foveation preset row",
+                level.display_name
+            );
         }
     }
 
