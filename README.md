@@ -48,7 +48,7 @@ AeroVibe consists of two parts: the Streamer for your PC and the Client for your
 ### Client (Android)
 1. Because AeroVibe is not yet available on the Meta Horizon Store, you must install the `.apk` file via **sideloading**.
 2. The easiest way to do this is using a free PC tool like **SideQuest**. Connect your headset via USB, drag the `.apk` file into SideQuest, and click install.
-3. Alternatively, if you are familiar with the command line, you can use `adb install alvr_client_android.apk`.
+3. Alternatively, if you are familiar with the command line, you can use `adb install AeroVibeVR_client_android.apk`.
 
 ## License and Credits
 
