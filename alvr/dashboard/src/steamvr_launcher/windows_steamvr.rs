@@ -3,12 +3,23 @@ use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub fn launch_steamvr_with_steam() {
+/// SteamVR's app id on Steam, opened through the `steam://run/<id>` protocol (equivalent to
+/// `rungameid`, but the shorter documented form).
+const STEAMVR_STEAM_URL: &str = "steam://run/250820";
+
+/// Asks Steam to launch SteamVR by opening the `steam://run/250820` URL.
+///
+/// Returns false only when the shell could not be started at all; a URL that Steam itself refuses
+/// just shows up in Steam's own log. Going through Steam's launcher is what avoids the "Kill
+/// process?" window: Steam dials the previous SteamVR instance and handles the port handshake
+/// itself, while a direct `vrstartup.exe` start only finds the port busy.
+pub fn launch_steamvr_with_steam() -> bool {
+    // The empty argument is `start`'s window title; without it a quoted URL would be taken as one.
     Command::new("cmd")
-        .args(["/C", "start", "steam://rungameid/250820"])
+        .args(["/C", "start", "", STEAMVR_STEAM_URL])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .ok();
+        .is_ok()
 }
 
 pub fn kill_process(pid: u32) {
@@ -19,7 +30,12 @@ pub fn kill_process(pid: u32) {
         .ok();
 }
 
-/// Force-terminates every process with the given image name (e.g. `adb.exe`).
+/// Force-terminates every process with the given image name (e.g. `adb.exe`), using
+/// `taskkill /F /IM`.
+///
+/// Failures are ignored on purpose: an image that is not running fails with "not found", and a
+/// service owned by another account (`steamservice.exe` runs as SYSTEM) fails with "access denied".
+/// Neither is required for the restart to succeed, so the exit code is not inspected.
 pub fn kill_process_by_image_name(image_name: &str) {
     Command::new("taskkill.exe")
         .args(["/F", "/IM", image_name])

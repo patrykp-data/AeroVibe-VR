@@ -27,17 +27,29 @@ use sysinfo::{ProcessesToUpdate, System};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const PROCESS_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(200);
-// Even after the SteamVR processes are gone, Windows needs a moment to release their ports.
-// Relaunching too early makes the new instance exit with a "port already in use" error.
-const PORT_RELEASE_DELAY: Duration = Duration::from_secs(1);
 // The port `vrserver` binds. If the previous instance still holds it, the new one refuses to start
 // and SteamVR pops up its own "Unable to launch SteamVR. Port in use. Kill process?" dialog, which
 // is exactly what this launcher has to prevent.
 const STEAMVR_SERVER_PORT: u16 = 27062;
-// Windows frees the socket of a killed process asynchronously, so the port is polled instead of
-// assumed free after a fixed delay.
-const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(15);
-const PORT_POLL_INTERVAL: Duration = Duration::from_millis(250);
+// Every image that can keep SteamVR's ports busy, force-killed with `taskkill /F /IM` before a
+// restart. Steam is on the list because it restarts vrserver.exe on its own, and a graceful
+// shutdown leaves the SteamVR processes alive often enough to make the next launch fail. ADB is
+// killed separately by `kill_adb()`, which also has a Linux implementation.
+const RESTART_KILL_IMAGE_NAMES: [&str; 9] = [
+    "steam.exe",
+    "steamwebhelper.exe",
+    "steamservice.exe",
+    "vrserver.exe",
+    "vrmonitor.exe",
+    "vrcompositor.exe",
+    "vrstartup.exe",
+    "vrwebhelper.exe",
+    "vrdashboard.exe",
+];
+// Hard settle time after the kills. Windows releases the sockets of a dead process, and drains the
+// connections it left in TIME_WAIT, asynchronously; the launcher gives that time instead of
+// polling the port, because prodding the port only added delay without changing the outcome.
+const RESTART_SETTLE_DELAY: Duration = Duration::from_secs(3);
 // All the processes that keep SteamVR's ports busy. Every one of them has to be gone before
 // SteamVR may be launched again.
 const STEAMVR_PROCESS_NAMES: [&str; 3] = ["vrserver", "vrmonitor", "vrcompositor"];
@@ -109,24 +121,6 @@ fn is_port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-// SteamVR's own binaries are the only processes killed by the port check: they are the ones holding
-// port 27062 between restarts. Anything else (Steam itself, this dashboard, an unrelated service)
-// is left alone, because killing it would be far worse than a failed relaunch. The dashboard probes
-// the port by binding it, so it must never kill itself mid-probe either.
-fn should_terminate_port_holder(pid: u32, image_name: &str, own_pid: u32) -> bool {
-    pid != own_pid && image_name.to_ascii_lowercase().starts_with("vr")
-}
-
-fn process_image_name(pid: u32) -> Option<String> {
-    let system = System::new_all();
-
-    system
-        .processes()
-        .values()
-        .find(|process| process.pid().as_u32() == pid)
-        .map(|process| process.name().to_string_lossy().into_owned())
-}
-
 #[cfg(windows)]
 fn processes_holding_port(port: u16) -> Vec<u32> {
     windows_steamvr::list_port_owner_pids(port)
@@ -134,46 +128,39 @@ fn processes_holding_port(port: u16) -> Vec<u32> {
 
 #[cfg(not(windows))]
 fn processes_holding_port(_port: u16) -> Vec<u32> {
-    // The wait loop below still works, but enumerating socket owners needs platform specific
-    // tooling that only the Windows launcher depends on.
+    // Enumerating socket owners needs platform specific tooling that only the Windows launcher
+    // depends on; the port check itself works everywhere.
     Vec::new()
 }
 
-fn terminate_process_by_pid(pid: u32) {
+// The absolute part of a restart: Steam and SteamVR are force-killed by image name, with
+// `taskkill /F /IM`, instead of being asked to shut down. A graceful request is not enough - Steam
+// restarts vrserver.exe in the background, and every leftover instance keeps holding port 27062,
+// which is what makes the new SteamVR pop up its "Kill process?" window.
+//
+// This also kills the Steam client itself, which is intended: only an explicit restart request
+// reaches this code, and Steam is started again by the `steam://run/250820` launch that follows.
+fn kill_steam_and_vr_processes() {
     #[cfg(windows)]
-    windows_steamvr::kill_process(pid);
-
-    #[cfg(target_os = "linux")]
-    {
-        let mut system = System::new_all();
-        system.refresh_processes(ProcessesToUpdate::All, true);
-
-        if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
-            linux_steamvr::terminate_process(process);
-        }
+    for image_name in RESTART_KILL_IMAGE_NAMES {
+        debug!("Killing {image_name} before restarting SteamVR");
+        windows_steamvr::kill_process_by_image_name(image_name);
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
-    debug!("Cannot terminate process {pid} on this platform");
+    #[cfg(not(windows))]
+    debug!("Force-killing Steam and SteamVR is only implemented on Windows");
 }
 
-// Kills the leftover processes that keep the port busy, so the wait loop below can succeed instead
-// of only running out of time.
-fn kill_port_holders(port: u16) {
-    let own_pid = std::process::id();
-
-    for pid in processes_holding_port(port) {
-        let image_name = process_image_name(pid).unwrap_or_default();
-
-        if should_terminate_port_holder(pid, &image_name, own_pid) {
-            warn!("Port {port} is still held by {image_name} ({pid}), terminating it");
-            terminate_process_by_pid(pid);
-        } else {
-            // Not ours to kill. The wait loop still gives it time to go away by itself; logged at
-            // debug level so a long wait does not flood the log.
-            debug!("Port {port} is held by {pid} {image_name}, leaving it alone");
-        }
+// Diagnostics only: the restart is never held up by a busy port any more, but the owner of one that
+// is still taken after the kills is worth a line in the log.
+fn warn_if_port_busy(port: u16) {
+    if is_port_free(port) {
+        return;
     }
+
+    let owners = processes_holding_port(port);
+
+    warn!("Port {port} is still in use before the launch (owner PIDs: {owners:?})");
 }
 
 // A leftover ADB server keeps the ADB port open and makes the next SteamVR launch fail, so it
@@ -304,6 +291,21 @@ impl Launcher {
 
         debug!("SteamVR is dead. Launching...");
 
+        // Steam's own launcher performs the port handshake with the previous instance itself, so
+        // asking Steam to run app 250820 (`steam://run/250820`) is the launch path that does not
+        // end in SteamVR's "Kill process?" window. It is tried first even with `direct_launch`,
+        // which stays as the fallback for machines where the steam:// URL cannot be opened.
+        #[cfg(windows)]
+        {
+            debug!("Asking Steam to launch SteamVR through steam://run/250820");
+
+            if windows_steamvr::launch_steamvr_with_steam() {
+                return;
+            }
+
+            warn!("Failed to open steam://run/250820, falling back to a direct launch");
+        }
+
         if data_sources::get_read_only_local_session()
             .settings()
             .extra
@@ -339,9 +341,6 @@ impl Launcher {
                 error!("Failed to find SteamVR files to directly launch SteamVR");
             }
         } else {
-            #[cfg(windows)]
-            windows_steamvr::launch_steamvr_with_steam();
-
             #[cfg(target_os = "linux")]
             linux_steamvr::launch_steamvr_with_steam();
         }
@@ -364,43 +363,25 @@ impl Launcher {
     }
 
     pub fn restart_steamvr(&self) {
-        // Always force-kill adb.exe first: a stale ADB server was a frequent cause of failed
-        // relaunches.
+        // A stale ADB server keeps the ADB port open and was a frequent cause of failed relaunches.
         kill_adb();
+
+        // No graceful shutdown any more: Steam and SteamVR are force-killed by image name, so
+        // nothing is left that could restart vrserver.exe behind the dashboard's back.
+        kill_steam_and_vr_processes();
+
+        // Waits for the killed SteamVR processes to disappear from the process list, so the launch
+        // below cannot run into a half-dead instance.
         self.ensure_steamvr_shutdown();
 
-        // Give Windows one more second to release the ports of the killed processes.
-        thread::sleep(PORT_RELEASE_DELAY);
+        // Hard settle time instead of polling the port: Windows releases the sockets of a dead
+        // process, and the connections it left in TIME_WAIT, asynchronously.
+        thread::sleep(RESTART_SETTLE_DELAY);
 
-        // Then make sure the port is actually free: SteamVR offers to kill the current owner with
-        // its own dialog if it is not, which is the window this method has to keep closed.
-        self.ensure_port_released(STEAMVR_SERVER_PORT);
+        // Diagnostics only, the restart is not held up here.
+        warn_if_port_busy(STEAMVR_SERVER_PORT);
 
         self.launch_steamvr();
-    }
-
-    // Waits until nothing listens on `port`, killing the leftover SteamVR processes that keep it
-    // busy. Gives up after PORT_RELEASE_TIMEOUT: a relaunch that might show SteamVR's dialog is
-    // still better than never relaunching at all.
-    fn ensure_port_released(&self, port: u16) {
-        let start_time = Instant::now();
-
-        loop {
-            if is_port_free(port) {
-                return;
-            }
-
-            if start_time.elapsed() >= PORT_RELEASE_TIMEOUT {
-                warn!(
-                    "Port {port} is still in use after {PORT_RELEASE_TIMEOUT:?}, launching anyway"
-                );
-                return;
-            }
-
-            debug!("Waiting for port {port} to be released...");
-            kill_port_holders(port);
-            thread::sleep(PORT_POLL_INTERVAL);
-        }
     }
 }
 
@@ -472,38 +453,39 @@ mod tests {
     }
 
     #[test]
-    fn only_steamvr_binaries_are_killed_for_the_port() {
-        let own_pid = 42;
-
-        // vrserver is the process that actually binds 27062; its siblings keep it alive.
-        assert!(should_terminate_port_holder(1234, "vrserver.exe", own_pid));
-        assert!(should_terminate_port_holder(1234, "VRMonitor.EXE", own_pid));
-        assert!(should_terminate_port_holder(
-            1234,
-            "vrcompositor.exe",
-            own_pid
-        ));
-
-        // Killing Steam itself, the dashboard or an unrelated service would be much worse than a
-        // failed relaunch.
-        assert!(!should_terminate_port_holder(1234, "steam.exe", own_pid));
-        assert!(!should_terminate_port_holder(
-            1234,
+    fn every_steam_and_steamvr_image_is_killed_before_a_restart() {
+        // The images that hold port 27062, plus the Steam processes that keep restarting them.
+        for required in [
+            "steam.exe",
             "steamwebhelper.exe",
-            own_pid
-        ));
-        assert!(!should_terminate_port_holder(
-            1234,
-            "ALVR Dashboard.exe",
-            own_pid
-        ));
-        // The dashboard probes the port by binding it, so it may never kill its own probe.
-        assert!(!should_terminate_port_holder(
-            own_pid,
+            "steamservice.exe",
             "vrserver.exe",
-            own_pid
-        ));
-        // A PID whose image name could not be resolved must stay untouched.
-        assert!(!should_terminate_port_holder(1234, "", own_pid));
+            "vrmonitor.exe",
+            "vrcompositor.exe",
+        ] {
+            assert!(
+                RESTART_KILL_IMAGE_NAMES.contains(&required),
+                "{required} must be killed before a restart"
+            );
+        }
+
+        // taskkill matches image names case-insensitively, but a lowercase list stays readable, and
+        // an entry without the extension would silently never match anything.
+        for image_name in RESTART_KILL_IMAGE_NAMES {
+            assert_eq!(image_name, image_name.to_ascii_lowercase());
+            assert!(
+                image_name.ends_with(".exe"),
+                "{image_name} is not an image name"
+            );
+        }
+
+        let mut unique_images = RESTART_KILL_IMAGE_NAMES.to_vec();
+        unique_images.sort_unstable();
+        unique_images.dedup();
+        assert_eq!(
+            unique_images.len(),
+            RESTART_KILL_IMAGE_NAMES.len(),
+            "the kill list must not repeat an image"
+        );
     }
 }
