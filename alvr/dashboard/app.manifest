@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  AeroVibe VR: the dashboard always runs with administrator rights. This is a deliberate product
+  decision, not a workaround: restarting SteamVR means force-killing Steam and the SteamVR
+  processes by image name, stopping the `steamservice` service and taking port 27062 back from
+  whatever process still owns it. None of that works for a non-elevated process, and the port
+  error that SteamVR reports ("Port 27062 in use / Kill process?") can only be fixed for good
+  when the dashboard is allowed to act on it.
+
+  Asking for the rights up front also removes every runtime elevation attempt from the code: no
+  ShellExecute "runas" dance, no relaunching ourselves, no half-elevated state. Windows shows the
+  UAC prompt when the executable starts.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity
+    type="win32"
+    name="AeroVibe.VR.Dashboard"
+    version="1.0.0.0"
+    processorArchitecture="*"
+  />
+
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>

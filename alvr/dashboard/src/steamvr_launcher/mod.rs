@@ -46,10 +46,12 @@ const RESTART_KILL_IMAGE_NAMES: [&str; 9] = [
     "vrwebhelper.exe",
     "vrdashboard.exe",
 ];
-// Hard settle time after the kills. Windows releases the sockets of a dead process, and drains the
-// connections it left in TIME_WAIT, asynchronously; the launcher gives that time instead of
-// polling the port, because prodding the port only added delay without changing the outcome.
-const RESTART_SETTLE_DELAY: Duration = Duration::from_secs(3);
+// The port is taken back by force instead of being waited out: the dashboard runs elevated (see
+// app.manifest), so every process that still owns 27062 can be killed, whoever it is. The timeout
+// only bounds the waiting - after it the launch goes ahead anyway, so a stuck port can never hang
+// the dashboard.
+const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
+const PORT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 // All the processes that keep SteamVR's ports busy. Every one of them has to be gone before
 // SteamVR may be launched again.
 const STEAMVR_PROCESS_NAMES: [&str; 3] = ["vrserver", "vrmonitor", "vrcompositor"];
@@ -151,16 +153,68 @@ fn kill_steam_and_vr_processes() {
     debug!("Force-killing Steam and SteamVR is only implemented on Windows");
 }
 
-// Diagnostics only: the restart is never held up by a busy port any more, but the owner of one that
-// is still taken after the kills is worth a line in the log.
-fn warn_if_port_busy(port: u16) {
-    if is_port_free(port) {
-        return;
+// The Steam service is what brings `vrserver.exe` back a moment after it was killed, and it owns
+// `steamservice.exe`, which runs as SYSTEM. Stopping it is only possible for an elevated process,
+// which is exactly why the dashboard runs elevated.
+fn stop_steam_service() {
+    #[cfg(windows)]
+    {
+        debug!("Stopping the Steam service (sc stop steamservice)");
+        windows_steamvr::stop_steam_service();
     }
 
-    let owners = processes_holding_port(port);
+    #[cfg(not(windows))]
+    debug!("Stopping the Steam service is only implemented on Windows");
+}
 
-    warn!("Port {port} is still in use before the launch (owner PIDs: {owners:?})");
+// The dashboard binds the port to probe it and performs the restart itself, so it must never kill
+// its own PID - that would leave SteamVR down with nothing left to launch it again.
+fn should_kill_port_holder(pid: u32, own_pid: u32) -> bool {
+    pid != own_pid
+}
+
+// Whoever still owns port 27062 is killed by PID. Unlike the image name list this also catches the
+// processes whose name matches nothing known (a `vrserver.exe` restarted from another install, a
+// leftover from a previous session) - the ones that actually trigger SteamVR's own "Kill process?"
+// window.
+fn kill_port_holders(port: u16) {
+    let own_pid = std::process::id();
+
+    for pid in processes_holding_port(port) {
+        if !should_kill_port_holder(pid, own_pid) {
+            continue;
+        }
+
+        debug!("Killing PID {pid}: it still holds port {port}");
+
+        #[cfg(windows)]
+        windows_steamvr::kill_process(pid);
+    }
+}
+
+// Polls the port until it is free, killing everything that still owns it on the way. Returns as
+// soon as the port is released, and gives up after `timeout` with a warning: the launch that
+// follows is allowed to fail, but the dashboard must never wait forever for a port.
+fn ensure_port_released(port: u16, timeout: Duration, interval: Duration) {
+    let start_time = Instant::now();
+
+    loop {
+        if is_port_free(port) {
+            return;
+        }
+
+        if start_time.elapsed() >= timeout {
+            let owners = processes_holding_port(port);
+            warn!(
+                "Port {port} is still in use after {timeout:?} (owner PIDs: {owners:?}), launching anyway"
+            );
+            return;
+        }
+
+        kill_port_holders(port);
+
+        thread::sleep(interval);
+    }
 }
 
 // A leftover ADB server keeps the ADB port open and makes the next SteamVR launch fail, so it
@@ -289,6 +343,16 @@ impl Launcher {
             return;
         }
 
+        // The one that fixes the port error for good: port 27062 is the exact port SteamVR's own
+        // "Kill process?" dialog is about. A leftover instance can still own it even when no
+        // SteamVR process is alive any more, so it is taken back right before every launch - from a
+        // restart as well as from the launch button.
+        ensure_port_released(
+            STEAMVR_SERVER_PORT,
+            PORT_RELEASE_TIMEOUT,
+            PORT_POLL_INTERVAL,
+        );
+
         debug!("SteamVR is dead. Launching...");
 
         // Steam's own launcher performs the port handshake with the previous instance itself, so
@@ -366,6 +430,10 @@ impl Launcher {
         // A stale ADB server keeps the ADB port open and was a frequent cause of failed relaunches.
         kill_adb();
 
+        // The service has to go first: it is what restarts vrserver.exe a moment after it was
+        // killed, and it is the only way to get rid of the SYSTEM-owned steamservice.exe.
+        stop_steam_service();
+
         // No graceful shutdown any more: Steam and SteamVR are force-killed by image name, so
         // nothing is left that could restart vrserver.exe behind the dashboard's back.
         kill_steam_and_vr_processes();
@@ -374,13 +442,8 @@ impl Launcher {
         // below cannot run into a half-dead instance.
         self.ensure_steamvr_shutdown();
 
-        // Hard settle time instead of polling the port: Windows releases the sockets of a dead
-        // process, and the connections it left in TIME_WAIT, asynchronously.
-        thread::sleep(RESTART_SETTLE_DELAY);
-
-        // Diagnostics only, the restart is not held up here.
-        warn_if_port_busy(STEAMVR_SERVER_PORT);
-
+        // Port 27062 is taken back from its leftover owner inside `launch_steamvr`, right before
+        // SteamVR is started.
         self.launch_steamvr();
     }
 }
@@ -450,6 +513,42 @@ mod tests {
         drop(listener);
 
         assert!(is_port_free(port), "a released port must be free again");
+    }
+
+    #[test]
+    fn port_holders_are_never_the_dashboard_itself() {
+        // The dashboard binds the port to probe it and performs the restart itself: killing its own
+        // PID would leave SteamVR down with nothing left to launch it again.
+        assert!(!should_kill_port_holder(42, 42));
+        assert!(should_kill_port_holder(1234, 42));
+    }
+
+    #[test]
+    fn a_stuck_port_does_not_hang_the_restart() {
+        // This test process itself owns the port, so it is the owner the loop must leave alone: the
+        // call has to return after the timeout instead of killing the test or waiting forever.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let started = Instant::now();
+
+        ensure_port_released(port, Duration::from_millis(300), Duration::from_millis(20));
+
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(!is_port_free(port), "the owning process was left alive");
+    }
+
+    #[test]
+    fn a_free_port_needs_no_waiting() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let started = Instant::now();
+
+        ensure_port_released(port, PORT_RELEASE_TIMEOUT, PORT_POLL_INTERVAL);
+
+        // A free port must not cost even one poll interval of the restart.
+        assert!(started.elapsed() < PORT_POLL_INTERVAL);
     }
 
     #[test]

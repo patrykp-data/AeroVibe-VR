@@ -1,3 +1,4 @@
+use alvr_common::debug;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -34,14 +35,40 @@ pub fn kill_process(pid: u32) {
 /// `taskkill /F /IM`.
 ///
 /// Failures are ignored on purpose: an image that is not running fails with "not found", and a
-/// service owned by another account (`steamservice.exe` runs as SYSTEM) fails with "access denied".
-/// Neither is required for the restart to succeed, so the exit code is not inspected.
+/// process owned by another account fails with "access denied". Neither is required for the restart
+/// to succeed, so the exit code is not inspected. (The dashboard runs elevated, which is what makes
+/// this work against the SYSTEM-owned `steamservice.exe` as well.)
 pub fn kill_process_by_image_name(image_name: &str) {
     Command::new("taskkill.exe")
         .args(["/F", "/IM", image_name])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok();
+}
+
+/// Stops the Steam service, with `sc stop steamservice`.
+///
+/// The service is what starts `vrserver.exe` again shortly after it was killed, and it owns
+/// `steamservice.exe`, which runs as SYSTEM. Stopping it needs administrator rights - the reason
+/// the dashboard carries a `requireAdministrator` manifest. Failures are only logged: Steam starts
+/// the service again when it needs it, so a refusing service must not block the restart.
+pub fn stop_steam_service() {
+    match Command::new("sc.exe")
+        .args(["stop", "steamservice"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        // `sc` reports "The service has not been started" (1062) with a non-zero exit code, which is
+        // not a problem: the service is already in the state the restart wants it to be in.
+        Ok(output) if !output.status.success() => {
+            debug!(
+                "sc stop steamservice: {}",
+                String::from_utf8_lossy(&output.stdout).trim()
+            );
+        }
+        Err(err) => debug!("Failed to run sc.exe: {err}"),
+        Ok(_) => {}
+    }
 }
 
 /// PIDs of the processes that own the given *local* port, read from `netstat -ano`.
