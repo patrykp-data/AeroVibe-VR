@@ -268,3 +268,6 @@ void HookCrashHandler();
 
 // alvr_server.cpp
 const Settings* Settings_Instance();
+// AeroVibe VR: only used by the H.264 fallback in CEncoder. The encoder constructors read the
+// codec from Settings_Instance(), so a fallback has to publish the codec it really streams with.
+void Settings_SetEffectiveCodec(int codec);

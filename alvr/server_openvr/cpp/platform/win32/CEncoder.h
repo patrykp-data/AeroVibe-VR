@@ -68,6 +68,13 @@ public:
     void CaptureFrame();
 
 private:
+    // Tries every encoder in the order that matches the rendering GPU and throws if none of them
+    // can be initialized. Split out of Initialize() so that the HEVC failure can be caught and
+    // retried once with H.264.
+    void InitializeEncoders(
+        std::shared_ptr<CD3DRender> d3dRender, uint32_t encoderWidth, uint32_t encoderHeight
+    );
+
     CThreadEvent m_newFrameReady, m_encodeFinished;
     std::shared_ptr<VideoEncoder> m_videoEncoder;
     bool m_bExiting;

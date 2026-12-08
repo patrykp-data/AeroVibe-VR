@@ -202,6 +202,7 @@ const char* g_driverRootDir;
 
 Settings g_settings;
 const Settings* Settings_Instance() { return &g_settings; }
+void Settings_SetEffectiveCodec(int codec) { g_settings.m_codec = codec; }
 
 void CppInit(bool earlyHmdInitialization, Settings settings) {
     g_driver_provider.early_hmd_initialization = earlyHmdInitialization;

@@ -1,5 +1,7 @@
 #include "CEncoder.h"
 
+#include "alvr_server/bindings.h"
+
 #include <dxgi.h>
 
 namespace {
@@ -137,6 +139,52 @@ void CEncoder::Initialize(std::shared_ptr<CD3DRender> d3dRender) {
     uint32_t encoderWidth, encoderHeight;
     m_FrameRender->GetEncodingResolution(&encoderWidth, &encoderHeight);
 
+    const bool hevc_requested = Settings_Instance()->m_codec == ALVR_CODEC_HEVC;
+    std::string hevc_error;
+
+    try {
+        InitializeEncoders(d3dRender, encoderWidth, encoderHeight);
+        return;
+    } catch (Exception e) {
+        // AeroVibe VR: a failing HEVC configuration used to abort the whole stream and to pop up
+        // an error dialog. Only H.265 is retried: H.264 has the fewest requirements (8 bit, a
+        // 4096 px frame limit) and is the configuration this GPU is most likely to accept.
+        if (!hevc_requested)
+            throw;
+
+        hevc_error = e.what();
+        Warn("HEVC (H.265) encoder initialization failed: %s\n", hevc_error.c_str());
+    }
+
+    // The encoder constructors copy the codec out of Settings_Instance(), so the downgrade has to
+    // be published before the retry. It also keeps NAL parsing and every later codec decision in
+    // this process on H.264, which is the codec the client is told when it asks for the decoder
+    // configuration. There is no dialog on purpose: the stream simply continues with H.264.
+    Settings_SetEffectiveCodec(ALVR_CODEC_H264);
+
+    Warn("Falling back to H.264 for this session.\n");
+
+    try {
+        InitializeEncoders(d3dRender, encoderWidth, encoderHeight);
+    } catch (Exception e) {
+        throw MakeException(
+            "HEVC encoder initialization failed: %s\nH.264 fallback failed too: %s",
+            hevc_error.c_str(),
+            e.what()
+        );
+    }
+
+    Warn(
+        "Streaming continues with H.264 instead of HEVC at %dx%d. Restart SteamVR to try HEVC "
+        "again.\n",
+        encoderWidth,
+        encoderHeight
+    );
+}
+
+void CEncoder::InitializeEncoders(
+    std::shared_ptr<CD3DRender> d3dRender, uint32_t encoderWidth, uint32_t encoderHeight
+) {
     Exception vplException;
     Exception vceException;
     Exception nvencException;
