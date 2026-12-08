@@ -23,7 +23,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use sysinfo::{ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessesToUpdate, System};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const PROCESS_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -46,11 +46,12 @@ const RESTART_KILL_IMAGE_NAMES: [&str; 9] = [
     "vrwebhelper.exe",
     "vrdashboard.exe",
 ];
-// The port is taken back by force instead of being waited out: the dashboard runs elevated (see
-// app.manifest), so every process that still owns 27062 can be killed, whoever it is. The timeout
-// only bounds the waiting - after it the launch goes ahead anyway, so a stuck port can never hang
-// the dashboard.
-const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
+// Port 27062 is not waited out any more, it is only given a short grace period. The dashboard runs
+// elevated (see app.manifest), so every live process that still owns the port is force-killed by
+// PID first; if the port is nevertheless still busy after this timeout - a socket left behind by a
+// dead process cannot be freed by killing anything - the launch goes ahead and Steam's own launcher
+// (`steam://run/250820`) resolves the leftover socket instead of the dashboard blocking on it.
+const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 const PORT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 // All the processes that keep SteamVR's ports busy. Every one of them has to be gone before
 // SteamVR may be launched again.
@@ -173,45 +174,119 @@ fn should_kill_port_holder(pid: u32, own_pid: u32) -> bool {
     pid != own_pid
 }
 
-// Whoever still owns port 27062 is killed by PID. Unlike the image name list this also catches the
-// processes whose name matches nothing known (a `vrserver.exe` restarted from another install, a
-// leftover from a previous session) - the ones that actually trigger SteamVR's own "Kill process?"
-// window.
-fn kill_port_holders(port: u16) {
-    let own_pid = std::process::id();
+// The name of a running process, from the sysinfo view of the process list. This is what turns a
+// bare PID in the log into "vrserver.exe" - the part that actually says *what* refuses to let go.
+fn process_name(pid: u32) -> Option<String> {
+    System::new_all()
+        .process(Pid::from_u32(pid))
+        .map(|process| process.name().to_string_lossy().into_owned())
+}
 
-    for pid in processes_holding_port(port) {
-        if !should_kill_port_holder(pid, own_pid) {
+// Human readable owner list, with the process name next to every PID. A PID that is no longer in the
+// process list is marked `<gone>`: netstat keeps such a socket until the kernel releases it, so
+// killing it again - or waiting for it - cannot change anything.
+fn describe_port_holders(pids: &[u32], process_name_of: impl Fn(u32) -> Option<String>) -> String {
+    if pids.is_empty() {
+        return "netstat names no owner".to_owned();
+    }
+
+    pids.iter()
+        .map(|pid| match process_name_of(*pid) {
+            Some(name) => format!("{pid} ({name})"),
+            None => format!("{pid} (<gone>)"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// A port whose owners are all gone is a socket the kernel has not released yet; no kill and no wait
+// can change that, so the caller stops blocking and lets Steam resolve it.
+fn holders_are_gone(holders: &[u32], process_name_of: impl Fn(u32) -> Option<String>) -> bool {
+    !holders.is_empty() && holders.iter().all(|pid| process_name_of(*pid).is_none())
+}
+
+// PIDs that have not been killed yet. Every owner gets exactly one kill attempt per restart: the
+// same PID used to be tried on every poll, which flooded the log without freeing the port.
+fn new_port_holders(holders: &[u32], attempted: &[u32]) -> Vec<u32> {
+    let mut pids = Vec::new();
+
+    for pid in holders.iter().copied() {
+        // netstat never repeats a PID, but a duplicate must still not be killed twice in one pass.
+        if attempted.contains(&pid) || pids.contains(&pid) {
             continue;
         }
 
-        debug!("Killing PID {pid}: it still holds port {port}");
+        pids.push(pid);
+    }
 
-        #[cfg(windows)]
-        windows_steamvr::kill_process(pid);
+    pids
+}
+
+fn kill_port_holder(pid: u32) {
+    #[cfg(windows)]
+    {
+        // `Stop-Process` first, `taskkill` second: each of them reaches leftovers the other one
+        // refuses, so a PID is only given up on after both were tried.
+        if !windows_steamvr::stop_process(pid) {
+            debug!("Stop-Process failed for PID {pid}, falling back to taskkill");
+            windows_steamvr::kill_process(pid);
+        }
+    }
+
+    #[cfg(not(windows))]
+    debug!("Killing a port owner by PID is only implemented on Windows (PID {pid})");
+}
+
+// Kills every process that still owns the port and was not tried yet, naming it in the log first.
+fn kill_new_port_holders(port: u16, holders: &[u32], attempted: &mut Vec<u32>) {
+    for pid in new_port_holders(holders, attempted) {
+        attempted.push(pid);
+        warn!(
+            "Port {port} is held by {} - killing it",
+            describe_port_holders(&[pid], process_name)
+        );
+        kill_port_holder(pid);
     }
 }
 
-// Polls the port until it is free, killing everything that still owns it on the way. Returns as
-// soon as the port is released, and gives up after `timeout` with a warning: the launch that
-// follows is allowed to fail, but the dashboard must never wait forever for a port.
+// Gives the port at most `timeout` to become free, killing the processes that still own it. Returns
+// early when the port is free, when its owners are already gone (nothing left to wait for) and when
+// the timeout expires - in the last case the caller launches SteamVR anyway and Steam resolves the
+// leftover socket, so a stuck port can never keep SteamVR down.
 fn ensure_port_released(port: u16, timeout: Duration, interval: Duration) {
     let start_time = Instant::now();
+    let own_pid = std::process::id();
+    let mut attempted = Vec::new();
 
     loop {
         if is_port_free(port) {
             return;
         }
 
-        if start_time.elapsed() >= timeout {
-            let owners = processes_holding_port(port);
+        let holders = processes_holding_port(port)
+            .into_iter()
+            .filter(|pid| should_kill_port_holder(*pid, own_pid))
+            .collect::<Vec<_>>();
+
+        if holders_are_gone(&holders, process_name) {
             warn!(
-                "Port {port} is still in use after {timeout:?} (owner PIDs: {owners:?}), launching anyway"
+                "Port {port} is still taken by {}, which no longer exists - launching SteamVR \
+                 without waiting",
+                describe_port_holders(&holders, process_name)
             );
             return;
         }
 
-        kill_port_holders(port);
+        kill_new_port_holders(port, &holders, &mut attempted);
+
+        if start_time.elapsed() >= timeout {
+            warn!(
+                "Port {port} is still busy after {timeout:?} ({}), launching SteamVR anyway - Steam \
+                 resolves the leftover socket",
+                describe_port_holders(&holders, process_name)
+            );
+            return;
+        }
 
         thread::sleep(interval);
     }
@@ -343,10 +418,10 @@ impl Launcher {
             return;
         }
 
-        // The one that fixes the port error for good: port 27062 is the exact port SteamVR's own
-        // "Kill process?" dialog is about. A leftover instance can still own it even when no
-        // SteamVR process is alive any more, so it is taken back right before every launch - from a
-        // restart as well as from the launch button.
+        // Port 27062 is the exact port SteamVR's own "Kill process?" dialog is about, and a leftover
+        // instance can still own it even when no SteamVR process is alive any more. Its owner is
+        // killed by PID here (the log names the process), but only for PORT_RELEASE_TIMEOUT - after
+        // that the launch below goes through Steam, which resolves a stuck socket itself.
         ensure_port_released(
             STEAMVR_SERVER_PORT,
             PORT_RELEASE_TIMEOUT,
@@ -442,8 +517,10 @@ impl Launcher {
         // below cannot run into a half-dead instance.
         self.ensure_steamvr_shutdown();
 
-        // Port 27062 is taken back from its leftover owner inside `launch_steamvr`, right before
-        // SteamVR is started.
+        // Port 27062 is not waited out here: `launch_steamvr` gives the leftover owner at most
+        // PORT_RELEASE_TIMEOUT and then hands the launch to Steam (`steam://run/250820`), which
+        // resolves a socket that survived its process itself - instead of the dashboard sitting on
+        // it and showing SteamVR's "Kill process?" window later.
         self.launch_steamvr();
     }
 }
@@ -524,6 +601,43 @@ mod tests {
     }
 
     #[test]
+    fn port_holders_are_logged_with_their_process_name() {
+        // The log has to answer "what is PID 6640", which is exactly what sysinfo is consulted for.
+        let described = describe_port_holders(&[6640, 9012], |pid| match pid {
+            6640 => Some("vrserver.exe".to_owned()),
+            _ => None,
+        });
+
+        assert_eq!(described, "6640 (vrserver.exe), 9012 (<gone>)");
+        // Nothing to describe must not turn into an empty log message.
+        assert_eq!(
+            describe_port_holders(&[], |_| None),
+            "netstat names no owner"
+        );
+    }
+
+    #[test]
+    fn a_port_kept_by_dead_processes_is_not_waited_for() {
+        // netstat keeps listing a socket after its owner died. Killing it again and waiting for the
+        // kernel to release it are both pointless, so the launch must go ahead right away.
+        assert!(holders_are_gone(&[6640], |_| None));
+        assert!(!holders_are_gone(&[6640, 9012], |pid| {
+            (pid == 9012).then(|| "vrserver.exe".to_owned())
+        }));
+        // "No owner found" is not "all owners gone": that case still has to be waited out.
+        assert!(!holders_are_gone(&[], |_| None));
+    }
+
+    #[test]
+    fn every_port_holder_is_killed_once_per_restart() {
+        // The same PID used to be killed on every poll, which never freed the port but buried the
+        // log in repeated "Killing PID ..." lines.
+        assert_eq!(new_port_holders(&[6640, 6640, 9012], &[]), vec![6640, 9012]);
+        assert_eq!(new_port_holders(&[6640, 9012], &[9012]), vec![6640]);
+        assert!(new_port_holders(&[6640], &[6640]).is_empty());
+    }
+
+    #[test]
     fn a_stuck_port_does_not_hang_the_restart() {
         // This test process itself owns the port, so it is the owner the loop must leave alone: the
         // call has to return after the timeout instead of killing the test or waiting forever.
@@ -534,6 +648,10 @@ mod tests {
         ensure_port_released(port, Duration::from_millis(300), Duration::from_millis(20));
 
         assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the port wait must end at its timeout, never loop on"
+        );
         assert!(!is_port_free(port), "the owning process was left alive");
     }
 

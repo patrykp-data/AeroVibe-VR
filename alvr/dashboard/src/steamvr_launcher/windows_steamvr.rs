@@ -23,6 +23,42 @@ pub fn launch_steamvr_with_steam() -> bool {
         .is_ok()
 }
 
+/// Force-terminates a process with PowerShell's `Stop-Process -Id <pid> -Force`.
+///
+/// Returns whether PowerShell reported success. This is tried before `taskkill` because the two
+/// reach different leftovers: a process that `taskkill /F /PID` refuses with "access denied" is
+/// often gone after `Stop-Process`, and the other way round. `-ErrorAction Stop` makes a failure a
+/// non-zero exit code instead of a warning on stderr, so the caller can fall back.
+pub fn stop_process(pid: u32) -> bool {
+    let script = format!("Stop-Process -Id {pid} -Force -ErrorAction Stop");
+
+    match Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(output) => {
+            if !output.status.success() {
+                debug!(
+                    "Stop-Process {pid} failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+
+            output.status.success()
+        }
+        Err(err) => {
+            debug!("Failed to run powershell.exe: {err}");
+            false
+        }
+    }
+}
+
+/// Force-terminates a process with `taskkill /F /PID`.
+///
+/// Kept as the fallback for [`stop_process`]: it is a tiny native tool, so it still runs when
+/// PowerShell is slow to start or blocked by policy. Failures are ignored on purpose, the same way
+/// [`kill_process_by_image_name`] ignores them.
 pub fn kill_process(pid: u32) {
     Command::new("taskkill.exe")
         .args(["/PID", &pid.to_string(), "/F"])
