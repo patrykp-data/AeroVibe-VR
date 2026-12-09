@@ -19,7 +19,7 @@ The primary goal of this fork is to provide the robust streaming performance of 
 ## Features
 
 * **Basic and Advanced Modes:** By default, the app runs in a clean "Basic" mode, showing only the settings that matter for comfort. A simple toggle reveals the "Advanced" mode for power users who want full control over the original ALVR configuration.
-* **Smart Quality Presets:** Choose from Low, Medium, High, or Ultra quality. The app automatically configures resolution, framerate, bitrate, foveation, and encoder settings to ensure a smooth experience.
+* **Smart Quality Presets:** Choose from Low, Medium, High, or Ultra quality. The app automatically configures resolution, framerate, bitrate, foveation settings to ensure a smooth experience.
 * **Automatic USB/Wi-Fi Detection:** AeroVibe intelligently detects if your headset is connected via a USB cable. When connected via cable, quality presets automatically unlock significantly higher bitrates (up to 600 Mbps) for maximum visual fidelity.
 * **In-Headset Retry:** If the connection drops or the PC server restarts, a prompt appears in VR. Simply press the **"B" button** on your right controller to instantly force a fresh connection attempt without needing to take off your headset.
 * **Hardware-Aware Encoding:** The application detects your GPU (NVIDIA, AMD, Intel) and prioritizes the correct hardware encoder (NVENC, AMF, or VPL) to prevent initialization crashes on systems with mixed graphics hardware.
