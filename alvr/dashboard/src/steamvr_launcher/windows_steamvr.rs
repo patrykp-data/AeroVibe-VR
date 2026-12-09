@@ -1,6 +1,6 @@
 use alvr_common::debug;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -11,8 +11,9 @@ const STEAMVR_STEAM_URL: &str = "steam://run/250820";
 
 /// Asks Steam to launch SteamVR by opening the `steam://run/250820` URL.
 ///
-/// Only the fallback for a missing `vrstartup.exe`: a `steam://` launch cannot carry a port, so it
-/// always starts SteamVR on the default `27062` - the very port [`launch_vrstartup`] avoids.
+/// The only launch path that works: SteamVR accepts no port on its command line (a
+/// `vrstartup.exe -port` argument is ignored - SteamVR binds `27062` regardless), so the port is
+/// waited out by the caller instead of being chosen here.
 /// Returns false only when the shell could not be started at all; a URL that Steam itself refuses
 /// just shows up in Steam's own log.
 pub fn launch_steamvr_with_steam() -> bool {
@@ -24,53 +25,56 @@ pub fn launch_steamvr_with_steam() -> bool {
         .is_ok()
 }
 
-/// Launches SteamVR's own startup executable with an explicit port: `vrstartup.exe -port <port>`.
+/// `steam.exe`, derived from SteamVR's install path.
 ///
-/// This is the main launch path because it is the only one that can carry a port. The
-/// `steam://run/250820` URL below always starts SteamVR on its default `27062`, and on Windows that
-/// port can stay taken by a socket that outlived its process - a kill frees no socket and no wait
-/// expires one. Starting SteamVR on a port of our choosing skips the blocked one entirely, so
-/// SteamVR never gets to ask "Port in use. Kill process?".
+/// `openvrpaths.vrpath` names SteamVR's runtime directory, which is always
+/// `<Steam>/steamapps/common/SteamVR` - three levels up is the Steam client itself, no registry
+/// lookup needed and custom library folders keep working.
+fn steam_exe_path() -> Option<PathBuf> {
+    let steamvr_root = alvr_server_io::steamvr_root_dir().ok()?;
+
+    let steam_root = steamvr_root
+        .parent()? // common
+        .parent()? // steamapps
+        .parent()?; // Steam
+
+    Some(steam_root.join("steam.exe"))
+}
+
+/// Asks the Steam client to close itself and its SteamVR processes, with `steam.exe -shutdown`.
 ///
-/// Returns false when SteamVR's install directory or `vrstartup.exe` cannot be found, so the caller
-/// can fall back to the `steam://` URL.
-pub fn launch_vrstartup(port: u16) -> bool {
-    let vrstartup_path = match alvr_server_io::steamvr_root_dir() {
-        Ok(root) => root.join("bin").join("win64").join("vrstartup.exe"),
-        Err(err) => {
-            debug!("Failed to find the SteamVR install directory: {err:?}");
-            return false;
-        }
+/// A graceful shutdown closes the sockets in their proper order, so the contested port is free at
+/// once instead of waiting for the kernel to release it. Returns false when `steam.exe` cannot be
+/// found or spawned, so the caller can escalate to a force-kill.
+pub fn shutdown_steam() -> bool {
+    let Some(steam_path) = steam_exe_path() else {
+        debug!("Failed to find Steam's install directory, cannot ask it to shut down");
+        return false;
     };
 
-    if !vrstartup_path.exists() {
-        debug!(
-            "SteamVR's vrstartup.exe is missing at {}",
-            vrstartup_path.display()
-        );
+    if !steam_path.exists() {
+        debug!("steam.exe is missing at {}", steam_path.display());
         return false;
     }
 
-    debug!("Launching {} -port {port}", vrstartup_path.display());
+    debug!("Shutting down {} with -shutdown", steam_path.display());
 
-    match vrstartup_command(&vrstartup_path, port).spawn() {
+    match steam_shutdown_command(&steam_path).spawn() {
         Ok(_) => true,
         Err(err) => {
-            debug!("Failed to launch {}: {err}", vrstartup_path.display());
+            debug!("Failed to run {}: {err}", steam_path.display());
             false
         }
     }
 }
 
-/// The exact command line SteamVR is started with: the executable plus `-port <port>`.
+/// The exact command line Steam is asked to quit with: the executable plus `-shutdown`.
 ///
-/// Split out so the argument itself can be tested; the port flag is the whole point of launching
-/// the executable instead of the `steam://` URL.
-fn vrstartup_command(vrstartup_path: &Path, port: u16) -> Command {
-    let mut command = Command::new(vrstartup_path);
-    command
-        .args(["-port", &port.to_string()])
-        .creation_flags(CREATE_NO_WINDOW);
+/// Split out so the argument itself can be tested; `-shutdown` is the documented switch for closing
+/// the client, and a misspelled one would silently do nothing.
+fn steam_shutdown_command(steam_path: &Path) -> Command {
+    let mut command = Command::new(steam_path);
+    command.args(["-shutdown"]).creation_flags(CREATE_NO_WINDOW);
     command
 }
 
@@ -164,15 +168,15 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn vrstartup_is_given_the_port_to_start_on() {
-        // `-port <port>` is what keeps SteamVR off the blocked default port. A missing or renamed
-        // flag would be silently ignored and SteamVR would be back on 27062, so the exact argument
-        // list is the part worth pinning down.
-        let command = vrstartup_command(Path::new("vrstartup.exe"), 30001);
+    fn steam_is_asked_to_shut_down_with_the_quit_switch() {
+        // `-shutdown` is the switch that closes the Steam client. A missing or renamed one would be
+        // silently ignored, the client would keep running, and the restart would fall back to a
+        // force-kill - i.e. the sockets would not be closed in order and the port would linger.
+        let command = steam_shutdown_command(Path::new("steam.exe"));
 
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            vec![OsStr::new("-port"), OsStr::new("30001")]
+            vec![OsStr::new("-shutdown")]
         );
     }
 }

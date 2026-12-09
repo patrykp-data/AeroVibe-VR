@@ -14,14 +14,11 @@ use alvr_common::{
 };
 use alvr_filesystem::{self as afs};
 use serde_json::{self, json};
-#[cfg(windows)]
-use std::net::TcpListener;
-#[cfg(windows)]
-use std::ops::RangeInclusive;
 use std::{
     ffi::OsStr,
     fs,
     marker::PhantomData,
+    net::TcpListener,
     process::Command,
     thread,
     time::{Duration, Instant},
@@ -30,25 +27,20 @@ use sysinfo::{ProcessesToUpdate, System};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const PROCESS_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(200);
-// `vrstartup.exe` only spawns SteamVR, so a successful spawn says nothing about SteamVR being up.
-// A launch is given this long to bring `vrserver.exe` up before the argument-free fallback is used.
-#[cfg(windows)]
-const STEAMVR_START_TIMEOUT: Duration = Duration::from_secs(15);
-// SteamVR's default port (27062) is not used any more. On Windows it can stay taken by a socket
-// that outlived its process - a zombie socket that neither a kill nor a wait frees - and that is
-// what makes SteamVR pop up its "Unable to launch SteamVR. Port in use. Kill process?" dialog.
-// Instead every launch gets a free port from the dynamic range below, handed to SteamVR's startup
-// executable, so a blocked port is skipped instead of being fought over.
-#[cfg(windows)]
-const STEAMVR_PORT_RANGE: RangeInclusive<u16> = 30000..=40000;
-// Last resort, only reached when the whole range above is unavailable (e.g. reserved for something
-// else with `netsh int ipv4 add excludedportrange`): SteamVR's own default port.
-#[cfg(windows)]
-const STEAMVR_FALLBACK_PORT: u16 = 27062;
-// Every image that can keep SteamVR's ports busy, force-killed with `taskkill /F /IM` before a
-// restart. Steam is on the list because it restarts vrserver.exe on its own, and a graceful
-// shutdown leaves the SteamVR processes alive often enough to make the next launch fail. ADB is
-// killed separately by `kill_adb()`, which also has a Linux implementation.
+// The port `vrserver.exe` binds. SteamVR cannot be moved to another one: a `-port` argument is
+// ignored (verified), so SteamVR always binds this port. If a previous session still holds it,
+// SteamVR refuses to start and pops up its "Port in use. Kill process?" dialog instead - which is
+// exactly what this launcher has to prevent.
+const STEAMVR_SERVER_PORT: u16 = 27062;
+// A graceful Steam shutdown closes its sockets in order, which frees the port at once. Only a
+// socket left behind by a *killed* process lingers, until Windows releases it - so the port is
+// re-probed every PORT_POLL_INTERVAL and this timeout is just the upper bound of that wait.
+const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
+const PORT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+// Every image that can keep SteamVR's ports busy, force-killed with `taskkill /F /IM` as the
+// *escalation* of a restart, i.e. only when the graceful shutdown requested by `restart_steamvr`
+// did not finish in time. ADB is killed separately by `kill_adb()`, which also has a Linux
+// implementation.
 const RESTART_KILL_IMAGE_NAMES: [&str; 9] = [
     "steam.exe",
     "steamwebhelper.exe",
@@ -63,6 +55,17 @@ const RESTART_KILL_IMAGE_NAMES: [&str; 9] = [
 // All the processes that keep SteamVR's ports busy. Every one of them has to be gone before
 // SteamVR may be launched again.
 const STEAMVR_PROCESS_NAMES: [&str; 3] = ["vrserver", "vrmonitor", "vrcompositor"];
+// The processes a graceful shutdown has to close, waited for before anything is force-killed. The
+// whole SteamVR set is in here, not just `vrserver.exe`: a surviving `vrmonitor.exe` blocks the
+// next launch just as well as a surviving `vrserver.exe`. Base names, mapped to file names with
+// `afs::exec_fname`.
+const GRACEFUL_SHUTDOWN_IMAGE_NAMES: [&str; 5] = [
+    "steam",
+    "vrserver",
+    "vrmonitor",
+    "vrcompositor",
+    "vrstartup",
+];
 
 // On Linux, spawned processes are children of the current process.
 // We need to make sure to reap SteamVR processes spawned by us or they would not be able to be
@@ -86,11 +89,12 @@ pub fn is_steamvr_running() -> bool {
         != 0
 }
 
-// File names of the SteamVR processes that are currently alive.
-fn running_steamvr_processes() -> Vec<String> {
+// File names of the given processes that are currently alive. Base names go in, file names with the
+// platform extension come out.
+fn running_processes(base_names: &[&str]) -> Vec<String> {
     let system = System::new_all();
 
-    STEAMVR_PROCESS_NAMES
+    base_names
         .iter()
         .map(|name| afs::exec_fname(name))
         .filter(|file_name| {
@@ -100,6 +104,11 @@ fn running_steamvr_processes() -> Vec<String> {
                 .is_some()
         })
         .collect()
+}
+
+// File names of the SteamVR processes that are currently alive.
+fn running_steamvr_processes() -> Vec<String> {
+    running_processes(&STEAMVR_PROCESS_NAMES)
 }
 
 // Polls until no leftover process is reported. Returns false if the timeout expired first.
@@ -124,17 +133,26 @@ fn wait_until_no_processes(
     }
 }
 
-// Polls until SteamVR reports that it is up. Returns false if the timeout expired first.
+// A real bind is the only reliable check: it fails exactly when another socket still holds the
+// port, which is what SteamVR would run into. Only loopback is probed, so that Windows never shows
+// its firewall prompt for a dashboard that starts listening on a public interface.
+fn is_port_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+// Re-probes the port until the check reports it free. Returns false if the timeout expired first.
 //
-// Needed because `vrstartup.exe` starts SteamVR asynchronously: a spawned process proves nothing
-// about whether SteamVR really came up, and a silently ignored command line argument would look
-// exactly like a successful launch.
-#[cfg(windows)]
-fn wait_until_started(timeout: Duration, mut is_started: impl FnMut() -> bool) -> bool {
+// The check is injected so the polling can be tested without a real port: no socket is released
+// synchronously, so waiting is the only way to observe the moment it is gone.
+fn wait_until_port_free(
+    timeout: Duration,
+    poll_interval: Duration,
+    mut is_free: impl FnMut(u16) -> bool,
+) -> bool {
     let start_time = Instant::now();
 
     loop {
-        if is_started() {
+        if is_free(STEAMVR_SERVER_PORT) {
             return true;
         }
 
@@ -142,54 +160,37 @@ fn wait_until_started(timeout: Duration, mut is_started: impl FnMut() -> bool) -
             return false;
         }
 
-        thread::sleep(PROCESS_EXIT_POLL_INTERVAL);
+        thread::sleep(poll_interval);
     }
 }
 
-// A real bind is the only reliable check: it fails exactly when another socket already holds the
-// port, which is what SteamVR would run into. Only loopback is probed, so that Windows never shows
-// its firewall prompt for a dashboard that binds a public interface.
-#[cfg(windows)]
-fn is_port_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
+// Waits until port 27062 can physically be bound again, i.e. until the socket a previous session may
+// have left behind is gone. Returns whether it was released in time; the launch goes ahead either
+// way, because a leftover socket must not leave the user without SteamVR - SteamVR's own "Kill
+// process?" dialog is the worst case here, not a reason to abort.
+fn ensure_port_released() -> bool {
+    debug!("Waiting for port {STEAMVR_SERVER_PORT} to be released");
 
-// The first port of `range` that can be opened right now. Kept apart from `find_free_port` so the
-// search order and the "range exhausted" path can be tested without touching real ports.
-#[cfg(windows)]
-fn first_free_port(range: RangeInclusive<u16>, is_free: impl Fn(u16) -> bool) -> Option<u16> {
-    range.into_iter().find(|port| is_free(*port))
-}
+    let released = wait_until_port_free(PORT_RELEASE_TIMEOUT, PORT_POLL_INTERVAL, is_port_free);
 
-// A port for the coming SteamVR launch, taken from STEAMVR_PORT_RANGE instead of SteamVR's default
-// 27062: a port that a previous session left blocked is skipped instead of being fought over.
-//
-// The probe socket is closed again before returning - `vrstartup.exe` has to bind the port itself,
-// so holding on to it would defeat the whole point.
-#[cfg(windows)]
-pub fn find_free_port() -> u16 {
-    if let Some(port) = first_free_port(STEAMVR_PORT_RANGE, is_port_free) {
-        return port;
+    if released {
+        debug!("Port {STEAMVR_SERVER_PORT} is free");
+    } else {
+        warn!(
+            "Port {STEAMVR_SERVER_PORT} is still in use after {PORT_RELEASE_TIMEOUT:?}, launching \
+             SteamVR anyway"
+        );
     }
 
-    warn!(
-        "No free port in {:?}, asking the OS for one",
-        STEAMVR_PORT_RANGE
-    );
-
-    TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .unwrap_or(STEAMVR_FALLBACK_PORT)
+    released
 }
 
-// The absolute part of a restart: Steam and SteamVR are force-killed by image name, with
-// `taskkill /F /IM`, instead of being asked to shut down. A graceful request is not enough - Steam
-// restarts vrserver.exe in the background, and every leftover instance keeps SteamVR's ports busy,
-// which is what makes the new SteamVR pop up its "Kill process?" window.
+// The absolute part of a restart, reached only when the graceful shutdown did not finish in time:
+// Steam and SteamVR are force-killed by image name, with `taskkill /F /IM`. A kill frees no socket,
+// which is why the port is waited out separately in `ensure_port_released`.
 //
 // This also kills the Steam client itself, which is intended: only an explicit restart request
-// reaches this code, and SteamVR's own startup executable is what starts Steam and SteamVR again.
+// reaches this code, and Steam is started again by the `steam://run/250820` launch that follows.
 fn kill_steam_and_vr_processes() {
     #[cfg(windows)]
     for image_name in RESTART_KILL_IMAGE_NAMES {
@@ -213,6 +214,30 @@ fn stop_steam_service() {
 
     #[cfg(not(windows))]
     debug!("Stopping the Steam service is only implemented on Windows");
+}
+
+// Asks Steam to close itself and its SteamVR processes the polite way, with `steam.exe -shutdown`.
+// A graceful shutdown closes the sockets in their proper order, so port 27062 is free again at once
+// instead of being left to the kernel - which is the whole point of asking before killing.
+fn request_steam_shutdown() {
+    #[cfg(windows)]
+    {
+        // Only when Steam is actually running: `steam.exe` with `-shutdown` and no running client is
+        // not a guaranteed no-op, and starting Steam just to close it would be absurd.
+        if running_processes(&["steam"]).is_empty() {
+            debug!("Steam is not running, nothing to shut down");
+            return;
+        }
+
+        debug!("Asking Steam to shut down (steam.exe -shutdown)");
+
+        if !windows_steamvr::shutdown_steam() {
+            warn!("Failed to ask Steam to shut down, the restart will have to force it");
+        }
+    }
+
+    #[cfg(not(windows))]
+    debug!("Asking Steam to shut down is only implemented on Windows");
 }
 
 // A leftover ADB server keeps the ADB port open and makes the next SteamVR launch fail, so it
@@ -352,42 +377,11 @@ impl Launcher {
 
         debug!("SteamVR is dead. Launching...");
 
-        // Port 27062 is bypassed instead of being fought over: SteamVR's own startup executable gets
-        // a free port of our choosing, so a socket that a previous session left blocked cannot stop
-        // the launch - and SteamVR never gets to ask "Port in use. Kill process?".
+        // `steam://run/250820` is the launch method: a port cannot be passed to SteamVR at all (a
+        // `vrstartup.exe -port` argument was proven to be ignored - SteamVR binds 27062 regardless),
+        // so the port is waited out by `restart_steamvr` instead of being bypassed here.
         #[cfg(windows)]
         {
-            let port = find_free_port();
-            debug!("Launching SteamVR on port {port}");
-
-            // Whether SteamVR really honours `-port` is not documented anywhere, so the launch is
-            // verified instead of assumed: a second, argument-free launch is only used when
-            // `vrserver.exe` demonstrably did not come up (e.g. `vrstartup.exe` rejected the
-            // argument). SteamVR starting on 27062 is still better than no SteamVR at all.
-            if windows_steamvr::launch_vrstartup(port) {
-                if wait_until_started(STEAMVR_START_TIMEOUT, is_steamvr_running) {
-                    return;
-                }
-
-                // A last look before launching again: a second instance while the first one is
-                // still booting is exactly the race that has to be avoided.
-                if is_steamvr_running() {
-                    return;
-                }
-
-                warn!(
-                    "SteamVR did not come up within {STEAMVR_START_TIMEOUT:?} after \
-                     `vrstartup.exe -port {port}`, falling back to steam://run/250820"
-                );
-            } else {
-                warn!(
-                    "Failed to launch vrstartup.exe on port {port}, falling back to \
-                     steam://run/250820"
-                );
-            }
-
-            // `steam://run/250820` cannot carry the port - Steam always starts SteamVR on the
-            // default one - so it stays the fallback, not the main path.
             if windows_steamvr::launch_steamvr_with_steam() {
                 return;
             }
@@ -455,21 +449,32 @@ impl Launcher {
         // A stale ADB server keeps the ADB port open and was a frequent cause of failed relaunches.
         kill_adb();
 
-        // The service has to go first: it is what restarts vrserver.exe a moment after it was
-        // killed, and it is the only way to get rid of the SYSTEM-owned steamservice.exe.
-        stop_steam_service();
+        // Polite first: a graceful shutdown closes Steam's sockets in order, which frees port 27062
+        // immediately. Only the forced path below can leave a socket the kernel has to time out.
+        request_steam_shutdown();
 
-        // No graceful shutdown any more: Steam and SteamVR are force-killed by image name, so
-        // nothing is left that could restart vrserver.exe behind the dashboard's back.
-        kill_steam_and_vr_processes();
+        // Waits for Steam and SteamVR to actually disappear, so the launch cannot run into a
+        // half-dead instance that still holds the port. Only Windows has a graceful shutdown, so
+        // elsewhere this is skipped and the forced path runs straight away, as it always did.
+        let shut_down_gracefully = cfg!(windows)
+            && wait_until_no_processes(SHUTDOWN_TIMEOUT, || {
+                running_processes(&GRACEFUL_SHUTDOWN_IMAGE_NAMES)
+            });
 
-        // Waits for the killed SteamVR processes to disappear from the process list, so the launch
-        // below cannot run into a half-dead instance.
-        self.ensure_steamvr_shutdown();
+        if shut_down_gracefully {
+            debug!("Steam and SteamVR shut down gracefully");
+        } else {
+            // Escalation: the service restarts vrserver.exe on its own, so it has to go before the
+            // force-kill, and the SYSTEM-owned steamservice.exe needs the elevated dashboard for it.
+            debug!("Escalating to a forced shutdown");
+            stop_steam_service();
+            kill_steam_and_vr_processes();
+            self.ensure_steamvr_shutdown();
+        }
 
-        // No port handling here: `launch_steamvr` picks a free port for the launch and hands it to
-        // `vrstartup.exe`, so the one thing the kills above cannot fix - a blocked 27062 - is
-        // skipped instead of waited out.
+        // Whatever happened above, the port is only really available once it can be bound again.
+        ensure_port_released();
+
         self.launch_steamvr();
     }
 }
@@ -513,31 +518,38 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(50));
     }
 
-    #[cfg(windows)]
     #[test]
-    fn wait_until_started_succeeds_once_steamvr_is_up() {
-        // A spawned `vrstartup.exe` proves nothing, so a launch only counts once vrserver.exe is
-        // there - and the wait has to stop at the first poll that sees it.
+    fn wait_until_port_free_succeeds_once_the_port_is_released() {
+        // A socket is never freed synchronously, so the wait is the only way to see it go - and it
+        // has to stop at the first poll that finds the port free.
         let mut polls = 0;
 
-        let started = wait_until_started(Duration::from_secs(2), || {
-            polls += 1;
-            polls >= 3
-        });
+        let released = wait_until_port_free(
+            Duration::from_secs(2),
+            PROCESS_EXIT_POLL_INTERVAL,
+            |_port| {
+                polls += 1;
+                polls >= 3
+            },
+        );
 
-        assert!(started);
-        assert_eq!(polls, 3, "the wait must stop as soon as SteamVR is up");
+        assert!(released);
+        assert_eq!(polls, 3, "the wait must stop as soon as the port is free");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn wait_until_started_times_out_when_steamvr_never_comes_up() {
-        // This is the case that has to reach the `steam://` fallback instead of pretending success.
+    fn wait_until_port_free_times_out_while_the_port_stays_busy() {
+        // This is the case that ends in SteamVR's own "Kill process?" dialog: the wait cannot free a
+        // socket, it can only give up and let the launch proceed.
         let start_time = Instant::now();
 
-        let started = wait_until_started(Duration::from_millis(50), || false);
+        let released = wait_until_port_free(
+            Duration::from_millis(50),
+            PROCESS_EXIT_POLL_INTERVAL,
+            |_port| false,
+        );
 
-        assert!(!started);
+        assert!(!released);
         assert!(start_time.elapsed() >= Duration::from_millis(50));
     }
 
@@ -556,7 +568,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_bound_port_is_reported_as_busy() {
         // Port 0 lets the OS pick a free port, so the test never fights with a real service.
@@ -570,47 +581,29 @@ mod tests {
         assert!(is_port_free(port), "a released port must be free again");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn the_search_takes_the_first_free_port_of_the_range() {
-        // Skipping the taken ports is the whole point: the first usable port has to win, so the port
-        // SteamVR starts on is predictable instead of random.
+    fn the_graceful_shutdown_waits_for_steam_and_vrserver() {
+        // The wait has to cover the Steam client (it is what keeps restarting vrserver.exe) and
+        // vrserver.exe itself, which owns the contested port. Base names, so the check works with
+        // the platform extension of the running platform.
+        assert!(GRACEFUL_SHUTDOWN_IMAGE_NAMES.contains(&"steam"));
+        assert!(GRACEFUL_SHUTDOWN_IMAGE_NAMES.contains(&"vrserver"));
         assert_eq!(
-            first_free_port(STEAMVR_PORT_RANGE, |port| port >= 30003),
-            Some(30003)
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn an_exhausted_range_yields_no_port_instead_of_the_blocked_one() {
-        // Falling back to the first port of the range - or to 27062 - would hand SteamVR exactly the
-        // blocked socket this is avoiding, so an exhausted range has to be reported as such.
-        assert_eq!(first_free_port(STEAMVR_PORT_RANGE, |_| false), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_port_picked_for_steamvr_is_free_and_inside_the_range() {
-        let port = find_free_port();
-
-        assert!(
-            STEAMVR_PORT_RANGE.contains(&port),
-            "{port} is outside {:?}",
-            STEAMVR_PORT_RANGE
-        );
-        // The probe socket has to be closed again: vrstartup.exe must be able to bind the port it is
-        // given, so the dashboard cannot keep holding it.
-        assert!(
-            is_port_free(port),
-            "the dashboard still holds the port it picked"
+            GRACEFUL_SHUTDOWN_IMAGE_NAMES
+                .iter()
+                .map(|name| afs::exec_fname(name))
+                .collect::<Vec<_>>(),
+            GRACEFUL_SHUTDOWN_IMAGE_NAMES
+                .iter()
+                .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
+                .collect::<Vec<_>>()
         );
     }
 
     #[test]
-    fn every_steam_and_steamvr_image_is_killed_before_a_restart() {
+    fn the_escalation_can_kill_every_steam_and_steamvr_image() {
         // The images that can hold SteamVR's ports, plus the Steam processes that keep restarting
-        // them.
+        // them - what the forced path has to be able to reach.
         for required in [
             "steam.exe",
             "steamwebhelper.exe",
