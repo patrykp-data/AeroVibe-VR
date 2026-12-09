@@ -56,6 +56,7 @@ To ensure a smooth connection, please follow these steps in order for your first
 
 1. **Launch AeroVibe Dashboard** on your PC.
 2. **Register the driver:** Go to the **Devices** tab and click the **"Register driver"** button (you only need to do this once). 
+*Note:* If you don't see the "Register driver" button, or if you previously used regular ALVR, the old driver is likely still active. In this case, go to `Settings` -> `Advanced` -> `Installation` (from the left panel), unregister or delete all existing drivers, and then click "Register" again. 
 3. **Choose your connection:** While still in the **Devices** tab, you can toggle **"Wired Connection"** if you plan to use a USB cable.
 4. **Adjust your settings:** Go to the **Settings** tab and configure your preferred quality presets, bitrate, and codec.
 5. **Launch SteamVR:** Click the **"Launch SteamVR"** button in the bottom left corner of the AeroVibe Dashboard.
