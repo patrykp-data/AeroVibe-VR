@@ -66,6 +66,14 @@ To ensure a smooth connection, please follow these steps in order for your first
 
 *(Note: I am aware that this setup process can be confusing for first-time users. A native on-screen prompt will be added in a future update).*
 
+## Known Issues
+
+* **SteamVR Port 27062 Stuck:**
+  Occasionally, SteamVR might fail to restart and show a "Kill process? Unable to launch SteamVR. Port 27062 in use" prompt. This is a known issue caused by Windows holding onto the network port in a `TIME_WAIT` state. 
+  *Workarounds:*
+  1. Restart your computer.
+  2. If that doesn't work: In our app, go to `Settings` -> `Advanced`, then select `Installation` from the left panel. Click "Unregister" on the AeroVibe driver, and then click "Register" again.
+
 ## License and Credits
 
 This project is licensed under the **MIT License**. 
