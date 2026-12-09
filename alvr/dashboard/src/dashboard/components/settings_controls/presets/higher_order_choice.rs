@@ -10,6 +10,10 @@ use std::collections::{HashMap, HashSet};
 pub struct Control {
     name: String,
     modifiers: HashMap<String, Vec<PathValuePair>>,
+    // The notice of the schema entry. The settings tab draws it under the whole row, so it is taken
+    // out of the strings handed to the section control, which would draw it inside the control
+    // column instead.
+    notice: Option<String>,
     control: SettingControl,
     preset_json: json::Value,
 }
@@ -41,6 +45,7 @@ impl Control {
 
         let mut strings = schema.strings;
         strings.insert("display_name".into(), schema.name.clone());
+        let notice = strings.remove("notice");
 
         let control_schema = SchemaNode::Section {
             entries: vec![SchemaEntry {
@@ -86,9 +91,16 @@ impl Control {
         Self {
             name: schema.name,
             modifiers,
+            notice,
             control,
             preset_json,
         }
+    }
+
+    // The notice of the row. Drawn by the settings tab below the row, at the full width of the
+    // page, instead of beside the control.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn update_session_settings(&mut self, session_setting_json: &json::Value) {

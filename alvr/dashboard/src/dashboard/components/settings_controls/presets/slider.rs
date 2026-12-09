@@ -11,6 +11,10 @@ pub struct Control {
     forced_variant: Option<String>,
     leaf_name: String,
     control: SettingControl,
+    // The notice of the schema entry. The settings tab draws it under the whole row, so it is taken
+    // out of the strings handed to the section control, which would draw it inside the control
+    // column instead.
+    notice: Option<String>,
     fragment_json: json::Value,
 }
 
@@ -31,6 +35,7 @@ impl Control {
 
         let mut strings = schema.strings;
         strings.insert("display_name".into(), schema.name.clone());
+        let notice = strings.remove("notice");
 
         let control = SettingControl::new(
             NestingInfo {
@@ -73,8 +78,15 @@ impl Control {
             forced_variant: schema.forced_variant,
             leaf_name,
             control,
+            notice,
             fragment_json: json::Value::Object(fragment),
         }
+    }
+
+    // The notice of the row. Drawn by the settings tab below the row, at the full width of the
+    // page, instead of beside the control.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn update_session_settings(

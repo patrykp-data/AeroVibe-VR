@@ -55,6 +55,16 @@ impl PresetControl {
         }
     }
 
+    // The notice of the row, taken out of the schema when the control was built: the settings tab
+    // draws it below the row, at the full width of the page.
+    pub fn notice(&self) -> Option<&str> {
+        match self {
+            Self::HigherOrderChoice(control) => control.notice(),
+            Self::ConnectionAwareChoice(control) => control.notice(),
+            Self::Slider(control) => control.notice(),
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<PathValuePair> {
         match self {
             Self::HigherOrderChoice(control) => control.ui(ui),

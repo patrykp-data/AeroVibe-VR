@@ -72,7 +72,19 @@ impl Control {
             })
         }
 
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        // Composed from the right edge: the reset button first, then the value and the slider, which
+        // end up right next to it. Every settings row then shares the same right edge.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if reset::reset_button(
+                ui,
+                !f64_eq(session_value, self.default),
+                &self.default_string,
+            )
+            .clicked()
+            {
+                request = get_request(&self.nesting_info, self.default, self.ty);
+            }
+
             let editing_value_mut = if let Some(editing_value_mut) = &mut self.editing_value_f64 {
                 editing_value_mut
             } else {
@@ -85,22 +97,8 @@ impl Control {
                     step,
                     logarithmic,
                 } => {
-                    let mut slider = Slider::new(editing_value_mut, range.clone())
-                        .logarithmic(*logarithmic)
-                        .show_value(false);
-                    if let Some(step) = step {
-                        slider = slider.step_by(*step);
-                    }
-                    if !matches!(self.ty, NumberType::Float) {
-                        slider = slider.integer();
-                    }
-                    let slider_response = {
-                        ui.style_mut().spacing.interact_size.y = SCROLLBAR_DOT_DIAMETER;
-                        ui.add(slider)
-                    };
-
                     let mut drag_value = DragValue::new(editing_value_mut);
-                    // Note: the following ifs cannot be merged with the ones above to avoid double
+                    // Note: the following ifs cannot be merged with the ones below to avoid double
                     // mutable borrow of editing_value_mut.
                     if let Some(step) = step {
                         drag_value = drag_value.speed(*step);
@@ -111,7 +109,24 @@ impl Control {
                     if let Some(suffix) = &self.suffix {
                         drag_value = drag_value.suffix(suffix);
                     }
+                    // Added before the slider, because a right to left layout puts every widget to
+                    // the left of the previous one: the slider stays on the left of its value.
                     let textbox_response = ui.add(drag_value);
+
+                    let slider_response = {
+                        let mut slider = Slider::new(editing_value_mut, range.clone())
+                            .logarithmic(*logarithmic)
+                            .show_value(false);
+                        if let Some(step) = step {
+                            slider = slider.step_by(*step);
+                        }
+                        if !matches!(self.ty, NumberType::Float) {
+                            slider = slider.integer();
+                        }
+
+                        ui.style_mut().spacing.interact_size.y = SCROLLBAR_DOT_DIAMETER;
+                        ui.add(slider)
+                    };
 
                     slider_response.union(textbox_response)
                 }
@@ -136,16 +151,6 @@ impl Control {
                 *session_fragment = to_json_value(*editing_value_mut, self.ty);
 
                 self.editing_value_f64 = None;
-            }
-
-            if reset::reset_button(
-                ui,
-                !f64_eq(session_value, self.default),
-                &self.default_string,
-            )
-            .clicked()
-            {
-                request = get_request(&self.nesting_info, self.default, self.ty);
             }
         });
 

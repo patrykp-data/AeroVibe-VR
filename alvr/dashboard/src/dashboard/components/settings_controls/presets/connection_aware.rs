@@ -21,6 +21,16 @@ impl Control {
         }
     }
 
+    // Only the variant matching the detected connection is shown, so the notice has to come from
+    // that same variant: the Wi-Fi and the USB texts are different.
+    pub fn notice(&self) -> Option<&str> {
+        if self.usb_connection {
+            self.usb.notice()
+        } else {
+            self.wifi.notice()
+        }
+    }
+
     pub fn update_session_settings(
         &mut self,
         session_settings_json: &json::Value,

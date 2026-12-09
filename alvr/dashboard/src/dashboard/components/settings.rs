@@ -1,5 +1,5 @@
 use super::{
-    NestingInfo, SettingControl,
+    NestingInfo, SettingControl, notice,
     presets::{PresetControl, builtin_schema},
 };
 use crate::dashboard::ServerRequest;
@@ -21,6 +21,10 @@ use std::time::Instant;
 
 const DATA_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 const MIN_COLUMN_SIZE: f32 = 300.0;
+// Vertical space between two settings rows. Every row is a grid of its own, so the space between
+// rows has to be added by hand; a little more than the default keeps the list from reading as one
+// glued block.
+const ROW_SPACING: f32 = theme::FRAME_TEXT_SPACING;
 
 // Shown right next to the mode switch, so it is always clear what the current mode hides.
 const BASIC_MODE_HINT: &str = "Only the settings that matter for comfort.";
@@ -497,6 +501,35 @@ impl SettingsTab {
         ui.add_space(theme::FRAME_TEXT_SPACING);
     }
 
+    // One row of a settings list: the label on the left, the control on the right, and the notice of
+    // the row below both, at the full width of the page.
+    //
+    // Every row gets a grid of its own. A shared grid can only place a notice inside one of its
+    // columns, which made the row taller than the control and pulled the label out of line with it;
+    // drawn one row at a time, each row keeps the same columns, the same height and its own spacing,
+    // and the notice goes under the row instead of between the label and the control.
+    fn preset_row(
+        ui: &mut Ui,
+        id: &str,
+        preset: &mut PresetControl,
+        path_value_pairs: &mut Vec<PathValuePair>,
+    ) {
+        Grid::new(("settings_row", id))
+            .num_columns(2)
+            .min_col_width(MIN_COLUMN_SIZE)
+            .show(ui, |ui| {
+                path_value_pairs.extend(preset.ui(ui));
+
+                ui.end_row();
+            });
+
+        if let Some(text) = preset.notice() {
+            notice::full_width_notice(ui, text);
+        }
+
+        ui.add_space(ROW_SPACING);
+    }
+
     // The curated view: only these rows are reachable in Basic mode, so a setting that could break
     // the stream cannot be changed by accident. The hidden parameters (resolution, foveation,
     // encoder preset, network) are still applied, but by the quality preset row.
@@ -504,35 +537,39 @@ impl SettingsTab {
         ScrollArea::new([false, true])
             .id_salt("basic_settings_scroll")
             .show(ui, |ui| {
-                Grid::new("basic_settings_grid")
-                    .striped(true)
-                    .num_columns(2)
-                    .min_col_width(MIN_COLUMN_SIZE)
-                    .show(ui, |ui| {
-                        path_value_pairs.extend(self.quality_preset.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.bitrate_slider.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.codec_preset.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.framerate_preset.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.game_audio_preset.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.microphone_preset.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.sharpening_preset.ui(ui));
-                        ui.end_row();
-
-                        path_value_pairs.extend(self.foveated_rendering_preset.ui(ui));
-                        ui.end_row();
-                    })
+                Self::preset_row(ui, "quality", &mut self.quality_preset, path_value_pairs);
+                Self::preset_row(ui, "bitrate", &mut self.bitrate_slider, path_value_pairs);
+                Self::preset_row(ui, "codec", &mut self.codec_preset, path_value_pairs);
+                Self::preset_row(
+                    ui,
+                    "framerate",
+                    &mut self.framerate_preset,
+                    path_value_pairs,
+                );
+                Self::preset_row(
+                    ui,
+                    "game_audio",
+                    &mut self.game_audio_preset,
+                    path_value_pairs,
+                );
+                Self::preset_row(
+                    ui,
+                    "microphone",
+                    &mut self.microphone_preset,
+                    path_value_pairs,
+                );
+                Self::preset_row(
+                    ui,
+                    "sharpening",
+                    &mut self.sharpening_preset,
+                    path_value_pairs,
+                );
+                Self::preset_row(
+                    ui,
+                    "foveated_rendering",
+                    &mut self.foveated_rendering_preset,
+                    path_value_pairs,
+                );
             });
     }
 
@@ -577,44 +614,52 @@ impl SettingsTab {
             ScrollArea::new([false, true])
                 .id_salt("presets_scroll")
                 .show(ui, |ui| {
-                    Grid::new("presets_grid")
-                        .striped(true)
-                        .num_columns(2)
-                        .min_col_width(MIN_COLUMN_SIZE)
-                        .show(ui, |ui| {
-                            path_value_pairs.extend(self.quality_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.bitrate_slider.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.resolution_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.framerate_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.encoder_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.foveation_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.codec_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.game_audio_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.microphone_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.hand_tracking_interaction_preset.ui(ui));
-                            ui.end_row();
-
-                            path_value_pairs.extend(self.eye_face_tracking_preset.ui(ui));
-                            ui.end_row();
-                        })
+                    Self::preset_row(ui, "quality", &mut self.quality_preset, path_value_pairs);
+                    Self::preset_row(ui, "bitrate", &mut self.bitrate_slider, path_value_pairs);
+                    Self::preset_row(
+                        ui,
+                        "resolution",
+                        &mut self.resolution_preset,
+                        path_value_pairs,
+                    );
+                    Self::preset_row(
+                        ui,
+                        "framerate",
+                        &mut self.framerate_preset,
+                        path_value_pairs,
+                    );
+                    Self::preset_row(ui, "encoder", &mut self.encoder_preset, path_value_pairs);
+                    Self::preset_row(
+                        ui,
+                        "foveation",
+                        &mut self.foveation_preset,
+                        path_value_pairs,
+                    );
+                    Self::preset_row(ui, "codec", &mut self.codec_preset, path_value_pairs);
+                    Self::preset_row(
+                        ui,
+                        "game_audio",
+                        &mut self.game_audio_preset,
+                        path_value_pairs,
+                    );
+                    Self::preset_row(
+                        ui,
+                        "microphone",
+                        &mut self.microphone_preset,
+                        path_value_pairs,
+                    );
+                    Self::preset_row(
+                        ui,
+                        "hand_tracking",
+                        &mut self.hand_tracking_interaction_preset,
+                        path_value_pairs,
+                    );
+                    Self::preset_row(
+                        ui,
+                        "eye_face_tracking",
+                        &mut self.eye_face_tracking_preset,
+                        path_value_pairs,
+                    );
                 });
         } else {
             ScrollArea::new([false, true])

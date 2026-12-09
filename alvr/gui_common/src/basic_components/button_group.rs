@@ -1,10 +1,9 @@
 use crate::DisplayString;
 use egui::Ui;
 
-// todo: use a custom widget
-pub fn button_group_clicked(
+fn group_clicked<'a>(
     ui: &mut Ui,
-    options: &[DisplayString],
+    options: impl Iterator<Item = &'a DisplayString>,
     selection: &mut String,
 ) -> bool {
     let mut clicked = false;
@@ -20,4 +19,24 @@ pub fn button_group_clicked(
     }
 
     clicked
+}
+
+// todo: use a custom widget
+pub fn button_group_clicked(
+    ui: &mut Ui,
+    options: &[DisplayString],
+    selection: &mut String,
+) -> bool {
+    group_clicked(ui, options.iter(), selection)
+}
+
+// Same as [`button_group_clicked`], for a row laid out from the right edge (`Layout::right_to_left`,
+// where the first added widget is the rightmost). The options are added in reverse so that the group
+// as a whole still ends at the right edge while reading left to right.
+pub fn button_group_clicked_right_to_left(
+    ui: &mut Ui,
+    options: &[DisplayString],
+    selection: &mut String,
+) -> bool {
+    group_clicked(ui, options.iter().rev(), selection)
 }

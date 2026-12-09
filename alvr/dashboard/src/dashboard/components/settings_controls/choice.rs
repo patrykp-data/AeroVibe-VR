@@ -120,9 +120,26 @@ impl Control {
         }
 
         let mut request = None;
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        // Composed from the right edge: the reset button first, then the choice, which ends up right
+        // next to it. Every settings row then shares the same right edge, whatever widget it ends
+        // with.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if reset::reset_button(
+                ui,
+                *variant_mut != self.default_variant,
+                &self.default_string,
+            )
+            .clicked()
+            {
+                request = get_request(&self.nesting_info, &self.default_variant);
+            }
+
             if matches!(&self.gui, ChoiceControlType::ButtonGroup) {
-                if alvr_gui_common::button_group_clicked(ui, &self.variant_labels, variant_mut) {
+                if alvr_gui_common::button_group_clicked_right_to_left(
+                    ui,
+                    &self.variant_labels,
+                    variant_mut,
+                ) {
                     request = get_request(&self.nesting_info, variant_mut);
                 }
             } else if let Some(mut index) = self.variant_indices.get(variant_mut).cloned() {
@@ -158,16 +175,6 @@ impl Control {
                     variant_mut.clone_from(&self.variant_labels[index].id);
                     request = get_request(&self.nesting_info, variant_mut);
                 }
-            }
-
-            if reset::reset_button(
-                ui,
-                *variant_mut != self.default_variant,
-                &self.default_string,
-            )
-            .clicked()
-            {
-                request = get_request(&self.nesting_info, &self.default_variant);
             }
         });
 
